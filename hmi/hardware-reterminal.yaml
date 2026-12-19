@@ -34,6 +34,14 @@ substitutions:
   # ${list_h} below has to come down with it.
   rotation: "0"
 
+  # The panel's red/blue order. ESPHome's SEEED-RETERMINAL-D1001 preset says
+  # RGB, and with it Basil's plum (0x5D3A50) came out a medium blue-violet on
+  # the glass while the green leaf and white text stayed right: red and blue
+  # swapped. BGR is a guess from a photo of that, not yet checked on the
+  # panel. If the body is still not plum after flashing - blue-violet, or a
+  # green leaf turned blue - put this back to RGB.
+  panel_color_order: BGR
+
   # --- Size profile ----------------------------------------------------------
   # Every number the shared lvgl: block reads, at this panel's scale. These are
   # not derived from anything: they are what the screen was laid out to on an
@@ -393,6 +401,8 @@ display:
     id: d1001_display
     update_interval: never
     auto_clear_enabled: false
+    # See panel_color_order above.
+    color_order: ${panel_color_order}
 
 output:
   - platform: ledc

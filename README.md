@@ -181,6 +181,13 @@ not from the vendor): `engineering_sample`, and the two LCD power-enable pins
 on the IO expander. If the build fails or the screen stays dark, those are the
 suspects, and they are commented as such.
 
+**If the colors are wrong**, look at `panel_color_order` in the hardware
+profile. ESPHome's preset for this panel says RGB, but on the glass Basil's
+plum came out blue-violet with the green leaf still green, which is red and
+blue swapped, so the profile sets BGR. That is a guess from a photo, not yet
+checked on the panel: if the body is not plum (`#5D3A50`) after flashing, set
+it back to `RGB` in your stub's substitutions.
+
 ## Pairing it with Basil Server
 
 Nothing about the server is compiled in. A new panel boots to **Pair with Basil
