@@ -1177,9 +1177,11 @@ script:
                           id(toast_text) = "Took " + basil_bulk::fmt_amount(id(act_amount)) +
                                            " " + id(item_name)[i];
                           id(toast_bad) = false;
-                        } else if (response->status_code == 400) {
+                        } else if (response->status_code == 400 || response->status_code == 403) {
                           // Grocy's own words: "amount exceeds stock", and the
                           // like. It knows better than we do why it refused.
+                          // A 403 is Basil Server's module access: "You don't
+                          // have access to change Stock".
                           id(toast_text) = basil_bulk::grocy_error(body, (id(server_word) + " refused that").c_str());
                           id(toast_bad) = true;
                         } else {
@@ -1230,6 +1232,9 @@ script:
                           id(toast_text) = id(item_name)[i] + ": now " +
                                            basil_bulk::fmt_amount(id(act_amount));
                           id(toast_bad) = false;
+                        } else if (response->status_code == 403) {
+                          id(toast_text) = basil_bulk::grocy_error(body, "Not allowed");
+                          id(toast_bad) = true;
                         } else if (response->status_code == 400) {
                           // Grocy 400s when the new amount equals the old one,
                           // which is not really a failure - it is a recount
