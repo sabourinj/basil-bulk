@@ -6,9 +6,24 @@
 # buy 48 at Costco, you scan the case once with Basil Capture, and from then on
 # this screen is where "how many are left?" is answered and corrected.
 #
-# It talks to Grocy over its REST API and to nothing else. No Pi, no MQTT, no
-# broker, no Home Assistant in the path - the panel IS the client. If Grocy is
-# up, this works; if it isn't, this says so.
+# It talks to Basil Server (or a Grocy server) over its REST API and to nothing
+# else. No Pi, no MQTT, no broker, no Home Assistant in the path - the panel IS
+# the client. If the server is up, this works; if it isn't, this says so.
+#
+# --- Pairing ------------------------------------------------------------------
+# Nothing about the server is compiled in. A panel that has never been paired
+# boots to the pairing screen: on Basil Server's admin page, open Devices and
+# tap Add a device, then type its address and the 8-character code here. The
+# server answers with this panel's own API key and its settings (which product
+# custom field marks a bulk item, which shopping list the cart button adds
+# to), and the panel keeps them in flash - see `text:` and basil_pairing.h.
+# From then on it sends a heartbeat every minute, refetches its settings when
+# an admin changes them, and goes back to the pairing screen if it is removed
+# on the server. Settings -> Unpair does the same from this end.
+#
+# A Grocy server can't pair anything. For one, set grocy_url and grocy_api_key
+# in the Builder's stub (see below) and the panel runs from those instead,
+# exactly as it did before pairing existed.
 #
 # Build it:
 #
@@ -69,15 +84,31 @@ packages:
   hardware: !include hardware-${device}.yaml
 
 substitutions:
-  # --- Grocy -----------------------------------------------------------------
-  # The API root, INCLUDING /api and with no trailing slash:
-  #   http://grocy.local/api        a reverse-proxied install
-  #   http://10.0.0.5:9283/api      the grocy-docker default port
-  # It lives in secrets.yaml with the key, because it says where your house's
-  # inventory is. Plain http on the LAN is the common case; for https see
-  # verify_ssl in the http_request: block below.
-  grocy_url: !secret grocy_url
+  # --- The server -----------------------------------------------------------
+  # Empty: the panel pairs with Basil Server, and takes the address, the key
+  # and the two settings below from it.
+  #
+  # Set both to run against a Grocy server instead, which can't pair. Set them
+  # in the stub you build (basil-bulk-reterminal.yaml), not here: a stub's
+  # substitutions win over these defaults. The API root INCLUDES /api and has
+  # no trailing slash:
+  #   substitutions:
+  #     grocy_url: !secret grocy_url            # http://10.0.0.5:9283/api
+  #     grocy_api_key: !secret grocy_api_key
+  # Plain http on the LAN is the common case; for https see verify_ssl in the
+  # http_request: block below.
+  grocy_url: ""
+  grocy_api_key: ""
 
+  # What the pairing screen's address field starts with, so a household that
+  # sets it once in its stub only ever types the code. Basil Server's address
+  # as the admin page shows it, e.g. http://192.168.1.10:9283. Empty: you type
+  # it.
+  basil_server_hint: ""
+
+  # For a Grocy server only: a paired panel takes both from Basil Server,
+  # where an admin sets them on its Devices card.
+  #
   # The product userfield that flags an item as bulk. A checkbox field, so its
   # value is the string "1" when ticked and null when it isn't. Change this
   # only if you name the field something else in Grocy - and then change it in
@@ -155,6 +186,7 @@ esphome:
   # header for why it exists rather than living inline.
   includes:
     - basil_bulk.h
+    - basil_pairing.h
   # priority -100 runs late: ESPHome holds boot here until Wi-Fi is up, so the
   # first thing we do already has a network. The short delay lets the first
   # LVGL layout pass settle before anything is repainted over it.
@@ -163,6 +195,9 @@ esphome:
     then:
       - lvgl.page.show: boot_page
       - delay: 500ms
+      # Which server, and with which key: the stub's Grocy, the paired Basil
+      # Server out of flash, or neither yet.
+      - script.execute: load_connection
       - lambda: |-
           if (id(screen_timeout_idx) < 0) id(screen_timeout_idx) = 0;
           if (id(screen_timeout_idx) > 6) id(screen_timeout_idx) = 6;
@@ -187,14 +222,24 @@ esphome:
           condition:
             wifi.connected:
           timeout: 60s
-      - lambda: 'lv_label_set_text(id(lbl_boot), "Connecting to Grocy...");'
+      - lambda: |-
+          std::string text = id(api_root).empty() ? std::string("Connecting...")
+                                                  : "Connecting to " + id(server_word) + "...";
+          lv_label_set_text(id(lbl_boot), text.c_str());
       # And then a moment more. wifi.connected means associated with an
       # address, which is not the same as a working network: DNS has usually
       # not answered anything yet, and the first TLS handshake of a boot tends
       # to be the one that fails. The retry below would cover it, but a clean
       # first sync beats a visible error followed by a recovery.
       - delay: 3s
-      - script.execute: full_sync
+      # Paired (or set up for Grocy): the first sync. Not: the pairing screen.
+      - if:
+          condition:
+            lambda: 'return !id(api_root).empty();'
+          then:
+            - script.execute: full_sync
+          else:
+            - script.execute: show_pairing
       - script.execute: screen_sleep
 
 wifi:
@@ -489,6 +534,128 @@ globals:
     restore_value: yes
     initial_value: "2"
 
+  # --- The server -------------------------------------------------------------
+  # What every request is built from, set by load_connection: the stub's
+  # Grocy, or the paired Basil Server out of flash (`text:` below). An empty
+  # api_root is "not paired" everywhere in this file.
+  - id: api_root
+    type: std::string
+    restore_value: no
+  - id: api_key
+    type: std::string
+    restore_value: no
+  # True when paired with Basil Server: the heartbeat, the config refetch and
+  # Unpair only make sense then.
+  - id: on_basil
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  # Which server the screen names in "Can't reach ...".
+  - id: server_word
+    type: std::string
+    restore_value: no
+    initial_value: '"Basil Server"'
+  # The product custom field that marks a bulk item, and the shopping list the
+  # cart button adds to: Basil Server's device settings, or the stub's.
+  - id: bulk_field
+    type: std::string
+    restore_value: no
+    initial_value: '"bulk"'
+  - id: list_id
+    type: int
+    restore_value: yes
+    initial_value: "1"
+  # The config_version the settings above came with. The heartbeat answers
+  # with the server's, and a different one means an admin changed something.
+  - id: config_version
+    type: int
+    restore_value: yes
+    initial_value: "0"
+  # Heartbeats in a row the server refused this panel's key. Two (a minute
+  # apart, so a server restart can't do it) and the panel unpairs.
+  - id: auth_failures
+    type: int
+    restore_value: no
+    initial_value: "0"
+  # Settings' Unpair takes two taps; this is the first one.
+  - id: unpair_armed
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+  # --- The pairing screen -------------------------------------------------------
+  # What is typed in its two fields, kept from their on_value.
+  - id: typed_server
+    type: std::string
+    restore_value: no
+  - id: typed_code
+    type: std::string
+    restore_value: no
+  # The normalized address a pairing request went to, for its error message.
+  - id: pair_server
+    type: std::string
+    restore_value: no
+  # What the pairing screen says under the fields.
+  - id: pair_msg
+    type: std::string
+    restore_value: no
+  - id: pair_msg_bad
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+# --- Pairing, kept in flash --------------------------------------------------------
+# The paired server, its key for this panel, the name the server gave this
+# panel, and its bulk field. Template text entities rather than globals because
+# a global can't restore a string. Written when the panel pairs, unpairs, or
+# the server's settings change - not in the course of a day's use. internal:
+# keeps all of them, the key above all, off the ESPHome API, so a Home
+# Assistant that adopts the panel never sees them.
+text:
+  - platform: template
+    id: paired_server
+    name: "Basil Server address"
+    internal: true
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: ""
+    max_length: 120
+  - platform: template
+    id: paired_key
+    name: "Basil Server key"
+    internal: true
+    mode: password
+    optimistic: true
+    restore_value: true
+    initial_value: ""
+    max_length: 64
+  - platform: template
+    id: paired_name
+    name: "Basil Server device name"
+    internal: true
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: ""
+    max_length: 60
+  - platform: template
+    id: paired_field
+    name: "Bulk field"
+    internal: true
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "bulk"
+    max_length: 40
+
+# This panel's own address, shown on the pairing screen for finding it later.
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      id: wifi_ip
+      internal: true
+
 
 # --- Scripts -----------------------------------------------------------------
 # Every flow in this file is a chain: an action, then the request it makes,
@@ -501,6 +668,288 @@ globals:
 # reason: a run started from the previous run's on_response waits for that run
 # to finish instead of being dropped the way `mode: single` would drop it.
 script:
+  # ---------------------------------------------------------------------------
+  # The server: which one, pairing with it, and staying paired.
+  # ---------------------------------------------------------------------------
+  # Fills api_root, api_key and the rest from the stub's Grocy when it set one,
+  # else from the paired Basil Server in flash. Neither leaves api_root empty:
+  # not paired.
+  - id: load_connection
+    then:
+      - lambda: |-
+          if (!std::string("${grocy_url}").empty()) {
+            id(api_root) = "${grocy_url}";
+            id(api_key) = "${grocy_api_key}";
+            id(on_basil) = false;
+            id(server_word) = "Grocy";
+            id(bulk_field) = "${grocy_bulk_field}";
+            id(list_id) = ${grocy_list_id};
+          } else if (!id(paired_server).state.empty() && !id(paired_key).state.empty()) {
+            id(api_root) = id(paired_server).state + "/api";
+            id(api_key) = id(paired_key).state;
+            id(on_basil) = true;
+            id(server_word) = "Basil Server";
+            id(bulk_field) = id(paired_field).state.empty() ? std::string("bulk") : id(paired_field).state;
+          } else {
+            id(api_root).clear();
+            id(api_key).clear();
+            id(on_basil) = false;
+            id(server_word) = "Basil Server";
+          }
+      - script.execute: paint_server_info
+
+  # The pairing screen, its address filled in from what was last paired with
+  # or from ${basil_server_hint}, and the keyboard on whichever field is empty.
+  - id: show_pairing
+    then:
+      - lambda: |-
+          // It replaces the starting-up screen, so that is over: without this
+          // the startup grace would drop the panel onto an empty list.
+          id(starting_up) = false;
+          id(unpair_armed) = false;
+          if (id(typed_server).empty())
+            id(typed_server) = id(paired_server).state.empty() ? std::string("${basil_server_hint}")
+                                                               : id(paired_server).state;
+      - lvgl.textarea.update:
+          id: ta_server
+          text: !lambda 'return id(typed_server);'
+      - script.execute: paint_pairing
+      - if:
+          condition:
+            lambda: 'return id(typed_server).empty();'
+          then:
+            - lvgl.keyboard.update:
+                id: kb_pair
+                textarea: ta_server
+                mode: TEXT_LOWER
+          else:
+            - lvgl.keyboard.update:
+                id: kb_pair
+                textarea: ta_code
+                mode: TEXT_UPPER
+      - lvgl.page.show: pair_page
+
+  - id: paint_pairing
+    then:
+      - lambda: |-
+          std::string text = "On Basil Server's admin page, open Devices and tap Add a device. "
+                             "Type its address and code here.";
+          if (id(wifi_ip).has_state() && !id(wifi_ip).state.empty())
+            text += "\nThis panel is at " + id(wifi_ip).state;
+          lv_label_set_text(id(lbl_pair_help), text.c_str());
+          lv_label_set_text(id(lbl_pair_msg), id(pair_msg).c_str());
+          lv_obj_set_style_text_color(id(lbl_pair_msg),
+              lv_color_hex(id(pair_msg_bad) ? ${color_error} : ${color_text_dim}), 0);
+
+  # The Pair button, or the keyboard's OK key.
+  - id: pair_run
+    mode: single
+    then:
+      - lambda: |-
+          id(pair_server) = basil_pairing::normalize_server(id(typed_server));
+          std::string code = basil_pairing::normalize_code(id(typed_code));
+          if (id(pair_server).empty() || code.size() < 8) {
+            id(pair_msg) = "Type Basil Server's address and the 8-character code from its admin page";
+            id(pair_msg_bad) = true;
+          } else {
+            id(pair_msg) = "Pairing...";
+            id(pair_msg_bad) = false;
+          }
+      - script.execute: paint_pairing
+      - if:
+          condition:
+            lambda: 'return !id(pair_msg_bad);'
+          then:
+            # No key: the code is what lets the panel in.
+            - http_request.post:
+                url: !lambda 'return id(pair_server) + "/api/basil/devices/pair";'
+                request_headers:
+                  Content-Type: application/json
+                  Accept: application/json
+                json: |-
+                  root["code"] = basil_pairing::normalize_code(id(typed_code));
+                  root["kind"] = "bulk";
+                  root["name"] = App.get_friendly_name();
+                  root["hostname"] = App.get_name();
+                  root["hardware_id"] = get_mac_address_pretty();
+                  root["version"] = App.get_compilation_time();
+                capture_response: true
+                max_response_buffer_size: ${action_buffer}
+                on_response:
+                  then:
+                    - lambda: |-
+                        basil_pairing::Config c;
+                        if (response->status_code != 200) {
+                          id(pair_msg) = basil_pairing::pair_error(response->status_code, body);
+                          id(pair_msg_bad) = true;
+                          id(paint_pairing).execute();
+                          return;
+                        }
+                        if (!basil_pairing::parse_config(body, &c) || c.api_key.empty()) {
+                          id(pair_msg) = "Basil Server's answer wouldn't parse";
+                          id(pair_msg_bad) = true;
+                          id(paint_pairing).execute();
+                          return;
+                        }
+                        if (c.kind != "bulk") {
+                          // A server from before Bulk panels paired ignores
+                          // "kind" and makes a Capture. Don't run as one.
+                          id(pair_msg) = "This Basil Server is too old to pair a Bulk panel. Update it, then "
+                                         "remove the Capture this made on its Devices card.";
+                          id(pair_msg_bad) = true;
+                          id(paint_pairing).execute();
+                          return;
+                        }
+                        ESP_LOGI("bulk", "Paired with %s as %s", id(pair_server).c_str(), c.device_name.c_str());
+                        id(paired_server).make_call().set_value(id(pair_server)).perform();
+                        id(paired_key).make_call().set_value(c.api_key).perform();
+                        id(auth_failures) = 0;
+                        id(typed_code).clear();
+                        id(pair_msg).clear();
+                        id(pair_msg_bad) = false;
+                        id(apply_config).execute(c.device_name, c.bulk_field, c.shopping_list_id,
+                                                 c.config_version);
+                        id(load_connection).execute();
+                        id(paired_now).execute();
+                on_error:
+                  then:
+                    - lambda: |-
+                        id(pair_msg) = "Can't reach " + id(pair_server);
+                        id(pair_msg_bad) = true;
+                        id(paint_pairing).execute();
+
+  # Off the pairing screen and into the first sync.
+  - id: paired_now
+    then:
+      - lvgl.textarea.update:
+          id: ta_code
+          text: ""
+      - lvgl.page.show: main_page
+      - script.execute: full_sync
+
+  # Settings from the server: on pairing, and when the heartbeat says they
+  # changed. A different bulk field is a different list, so it resyncs.
+  - id: apply_config
+    parameters:
+      name_: string
+      field_: string
+      list_: int
+      version_: int
+    then:
+      - lambda: |-
+          bool resync = !id(api_root).empty() && field_ != id(bulk_field);
+          id(bulk_field) = field_;
+          id(list_id) = list_ > 0 ? list_ : 1;
+          id(config_version) = version_;
+          if (id(paired_field).state != field_)
+            id(paired_field).make_call().set_value(field_).perform();
+          if (id(paired_name).state != name_)
+            id(paired_name).make_call().set_value(name_).perform();
+          ESP_LOGI("bulk", "Settings %d: field '%s', shopping list %d", version_, field_.c_str(), id(list_id));
+          id(paint_server_info).execute();
+          if (resync) id(full_sync).execute();
+
+  # Every minute while paired. The answer's config_version says whether to
+  # refetch the settings; a refused key, twice running, means this panel was
+  # removed on the server.
+  - id: heartbeat
+    mode: single
+    then:
+      - http_request.post:
+          url: !lambda 'return id(api_root) + "/basil/devices/me/heartbeat";'
+          request_headers:
+            GROCY-API-KEY: !lambda 'return id(api_key);'
+            Content-Type: application/json
+            Accept: application/json
+          json: |-
+            root["version"] = App.get_compilation_time();
+            root["uptime_sec"] = (uint32_t) (millis() / 1000);
+            root["item_count"] = id(item_count);
+            root["sync_age_sec"] = id(last_sync_ms) == 0 ? (int32_t) -1
+                                   : (int32_t) ((millis() - id(last_sync_ms)) / 1000);
+            root["last_result"] = id(grocy_ok) ? std::string() : id(empty_msg);
+          capture_response: true
+          max_response_buffer_size: ${action_buffer}
+          on_response:
+            then:
+              - lambda: |-
+                  if (response->status_code == 401 || response->status_code == 404) {
+                    id(auth_failures) += 1;
+                    ESP_LOGW("bulk", "Basil Server refused this panel's key (%d of 2)", id(auth_failures));
+                    if (id(auth_failures) >= 2) {
+                      id(pair_msg) = "This panel was removed from Basil Server. Pair it again.";
+                      id(pair_msg_bad) = true;
+                      id(unpair).execute();
+                    }
+                    return;
+                  }
+                  id(auth_failures) = 0;
+                  if (response->status_code != 200) return;
+                  int version = basil_pairing::parse_heartbeat(body);
+                  if (version > 0 && version != id(config_version)) id(fetch_config).execute();
+
+  - id: fetch_config
+    mode: single
+    then:
+      - http_request.get:
+          url: !lambda 'return id(api_root) + "/basil/devices/me/config";'
+          request_headers:
+            GROCY-API-KEY: !lambda 'return id(api_key);'
+            Accept: application/json
+          capture_response: true
+          max_response_buffer_size: ${action_buffer}
+          on_response:
+            then:
+              - lambda: |-
+                  basil_pairing::Config c;
+                  if (response->status_code != 200 || !basil_pairing::parse_config(body, &c)) {
+                    ESP_LOGW("bulk", "Settings refetch: HTTP %d", response->status_code);
+                    return;
+                  }
+                  id(apply_config).execute(c.device_name, c.bulk_field, c.shopping_list_id, c.config_version);
+
+  # Forget the server's key and go back to the pairing screen. The address is
+  # kept, so pairing again is only the code. The device stays on the server
+  # until it is removed there.
+  - id: unpair
+    then:
+      - lambda: |-
+          id(paired_key).make_call().set_value(std::string()).perform();
+          id(paired_name).make_call().set_value(std::string()).perform();
+          id(typed_server).clear();
+          id(config_version) = 0;
+          id(auth_failures) = 0;
+          id(unpair_armed) = false;
+          id(busy) = false;
+          id(sync_phase) = 0;
+          id(item_count) = 0;
+          id(grocy_ok) = false;
+          id(last_sync_ms) = 0;
+          id(last_try_ms) = 0;
+          id(last_refresh_ms) = 0;
+          id(load_connection).execute();
+          id(render_list).execute();
+      - script.execute: show_pairing
+
+  # Settings' Basil Server line: where this panel gets its counts, and the
+  # Unpair button when there is something to unpair.
+  - id: paint_server_info
+    then:
+      - lambda: |-
+          std::string text;
+          if (id(on_basil)) {
+            text = "Paired with Basil Server";
+            if (!id(paired_name).state.empty()) text += " as " + id(paired_name).state;
+            text += "\n" + id(paired_server).state;
+          } else if (!id(api_root).empty()) {
+            text = "Grocy, set in the firmware\n" + id(api_root);
+          } else {
+            text = "Not paired";
+          }
+          lv_label_set_text(id(lbl_server_info), text.c_str());
+          lv_obj_set_hidden(id(btn_unpair), !id(on_basil));
+          lv_label_set_text(id(lbl_unpair), id(unpair_armed) ? "Tap again to unpair" : "Unpair");
+
   # ---------------------------------------------------------------------------
   # Phase one: WHICH products are bulk.
   # ---------------------------------------------------------------------------
@@ -515,7 +964,7 @@ script:
           id(scan_offset) = 0;
           id(scan_truncated) = false;
           id(sel_idx) = -1;
-          id(empty_msg) = "Reading Grocy...";
+          id(empty_msg) = "Reading " + id(server_word) + "...";
           // Back to the top. The list is about to be rebuilt from nothing, and
           // a scroll position two thirds down a list that no longer exists is
           // the same bug the page index used to be.
@@ -530,10 +979,10 @@ script:
     then:
       - http_request.get:
           url: !lambda |-
-            return std::string("${grocy_url}/objects/products?order=name&limit=${page_size}&offset=") +
+            return id(api_root) + "/objects/products?order=name&limit=${page_size}&offset=" +
                    std::to_string(id(scan_offset));
           request_headers:
-            GROCY-API-KEY: !secret grocy_api_key
+            GROCY-API-KEY: !lambda 'return id(api_key);'
             Accept: application/json
           capture_response: true
           max_response_buffer_size: ${product_buffer}
@@ -546,14 +995,14 @@ script:
                     id(busy) = false;
                     id(sync_phase) = 0;
                     id(empty_msg) = response->status_code == 401 || response->status_code == 403
-                        ? std::string("Grocy rejected the API key")
-                        : std::string("Grocy error ") + std::to_string(response->status_code);
+                        ? id(server_word) + " rejected this panel's key"
+                        : id(server_word) + " error " + std::to_string(response->status_code);
                     id(render_list).execute();
                     return;
                   }
 
                   int seen = basil_bulk::parse_products(
-                      body, ${max_items}, ${product_buffer}, "${grocy_bulk_field}",
+                      body, ${max_items}, ${product_buffer}, id(bulk_field).c_str(),
                       &id(item_count), id(item_id), id(item_name), id(item_amount),
                       id(item_min), &id(scan_truncated));
 
@@ -600,7 +1049,7 @@ script:
                   id(grocy_ok) = false;
                   id(busy) = false;
                   id(sync_phase) = 0;
-                  id(empty_msg) = "Can't reach Grocy";
+                  id(empty_msg) = "Can't reach " + id(server_word);
                   id(render_list).execute();
 
   # ---------------------------------------------------------------------------
@@ -640,10 +1089,10 @@ script:
           then:
             - http_request.get:
                 url: !lambda |-
-                  return std::string("${grocy_url}/stock/products/") +
+                  return id(api_root) + "/stock/products/" +
                          std::to_string(id(item_id)[id(amt_idx)]);
                 request_headers:
-                  GROCY-API-KEY: !secret grocy_api_key
+                  GROCY-API-KEY: !lambda 'return id(api_key);'
                   Accept: application/json
                 capture_response: true
                 max_response_buffer_size: ${detail_buffer}
@@ -686,7 +1135,7 @@ script:
                         id(grocy_ok) = false;
                         id(busy) = false;
                         id(sync_phase) = 0;
-                        id(empty_msg) = "Can't reach Grocy";
+                        id(empty_msg) = "Can't reach " + id(server_word);
                         id(render_list).execute();
           else:
             - lambda: |-
@@ -710,10 +1159,10 @@ script:
           then:
             - http_request.post:
                 url: !lambda |-
-                  return std::string("${grocy_url}/stock/products/") +
+                  return id(api_root) + "/stock/products/" +
                          std::to_string(id(item_id)[id(act_idx)]) + "/consume";
                 request_headers:
-                  GROCY-API-KEY: !secret grocy_api_key
+                  GROCY-API-KEY: !lambda 'return id(api_key);'
                   Content-Type: application/json
                 json: |-
                   root["amount"] = id(act_amount);
@@ -731,10 +1180,10 @@ script:
                         } else if (response->status_code == 400) {
                           // Grocy's own words: "amount exceeds stock", and the
                           // like. It knows better than we do why it refused.
-                          id(toast_text) = basil_bulk::grocy_error(body, "Grocy refused that");
+                          id(toast_text) = basil_bulk::grocy_error(body, (id(server_word) + " refused that").c_str());
                           id(toast_bad) = true;
                         } else {
-                          id(toast_text) = "Grocy error " + std::to_string(response->status_code);
+                          id(toast_text) = id(server_word) + " error " + std::to_string(response->status_code);
                           id(toast_bad) = true;
                         }
                         id(toast_show).execute();
@@ -745,7 +1194,7 @@ script:
                   then:
                     - lambda: |-
                         id(grocy_ok) = false;
-                        id(toast_text) = "Can't reach Grocy";
+                        id(toast_text) = "Can't reach " + id(server_word);
                         id(toast_bad) = true;
                         id(toast_show).execute();
 
@@ -764,10 +1213,10 @@ script:
             - lambda: 'id(act_amount) = atof(id(keypad_buf).c_str());'
             - http_request.post:
                 url: !lambda |-
-                  return std::string("${grocy_url}/stock/products/") +
+                  return id(api_root) + "/stock/products/" +
                          std::to_string(id(item_id)[id(act_idx)]) + "/inventory";
                 request_headers:
-                  GROCY-API-KEY: !secret grocy_api_key
+                  GROCY-API-KEY: !lambda 'return id(api_key);'
                   Content-Type: application/json
                 json: |-
                   root["new_amount"] = id(act_amount);
@@ -788,7 +1237,7 @@ script:
                           id(toast_text) = basil_bulk::grocy_error(body, "Count unchanged");
                           id(toast_bad) = true;
                         } else {
-                          id(toast_text) = "Grocy error " + std::to_string(response->status_code);
+                          id(toast_text) = id(server_word) + " error " + std::to_string(response->status_code);
                           id(toast_bad) = true;
                         }
                         id(toast_show).execute();
@@ -797,7 +1246,7 @@ script:
                   then:
                     - lambda: |-
                         id(grocy_ok) = false;
-                        id(toast_text) = "Can't reach Grocy";
+                        id(toast_text) = "Can't reach " + id(server_word);
                         id(toast_bad) = true;
                         id(toast_show).execute();
             - lvgl.page.show: main_page
@@ -813,13 +1262,13 @@ script:
             lambda: 'return id(act_idx) >= 0 && id(act_idx) < id(item_count);'
           then:
             - http_request.post:
-                url: ${grocy_url}/stock/shoppinglist/add-product
+                url: !lambda 'return id(api_root) + "/stock/shoppinglist/add-product";'
                 request_headers:
-                  GROCY-API-KEY: !secret grocy_api_key
+                  GROCY-API-KEY: !lambda 'return id(api_key);'
                   Content-Type: application/json
                 json: |-
                   root["product_id"] = id(item_id)[id(act_idx)];
-                  root["list_id"] = ${grocy_list_id};
+                  root["list_id"] = id(list_id);
                   root["product_amount"] = 1;
                 capture_response: true
                 max_response_buffer_size: ${action_buffer}
@@ -838,7 +1287,7 @@ script:
                   then:
                     - lambda: |-
                         id(grocy_ok) = false;
-                        id(toast_text) = "Can't reach Grocy";
+                        id(toast_text) = "Can't reach " + id(server_word);
                         id(toast_bad) = true;
                         id(toast_show).execute();
 
@@ -969,15 +1418,15 @@ script:
                      id(amt_idx) + 1, id(item_count));
             msg = work;
           } else if (id(busy)) {
-            snprintf(work, sizeof(work), "Reading Grocy... %d products",
-                     id(scan_offset));
+            snprintf(work, sizeof(work), "Reading %s... %d products",
+                     id(server_word).c_str(), id(scan_offset));
             msg = work;
           } else if (id(last_try_ms) == 0) {
             // Nothing has been asked of Grocy yet, so there is nothing to
             // report about it. Same reason as above.
-            msg = "Reading Grocy...";
+            msg = "Reading " + id(server_word) + "...";
           } else if (!id(grocy_ok)) {
-            msg = id(empty_msg).empty() ? std::string("Can't reach Grocy") : id(empty_msg);
+            msg = id(empty_msg).empty() ? "Can't reach " + id(server_word) : id(empty_msg);
             // An error with nothing after it reads as "this is as good as it
             // gets". It isn't - so say what happens next. A message that
             // already carries its own second line keeps it.
@@ -986,8 +1435,8 @@ script:
                                          : "\nShowing the last counts read";
             ink = ${color_error};
           } else if (id(item_count) == 0) {
-            msg = "Nothing tagged '${grocy_bulk_field}' yet\n"
-                  "Tick that field on a product in Grocy";
+            msg = "Nothing tagged '" + id(bulk_field) + "' yet\n"
+                  "Tick that field on a product in " + id(server_word);
           } else {
             snprintf(work, sizeof(work), "%d item%s", id(item_count),
                      id(item_count) == 1 ? "" : "s");
@@ -1244,6 +1693,8 @@ interval:
       # Keeps "updated 4 min ago" in the footer honest between refreshes.
       - script.execute: paint_msg
       - lambda: |-
+          // Unpaired: nothing to ask, and nowhere to ask it.
+          if (id(api_root).empty()) return;
           if (id(busy)) return;
           static const uint32_t refresh_secs[] = {30, 60, 120, 300, 900};
           int r = id(refresh_idx);
@@ -1273,6 +1724,16 @@ interval:
           if (id(item_count) > 0 && now - id(last_refresh_ms) >= refresh_secs[r] * 1000UL) {
             id(refresh_amounts).execute();
           }
+
+  # The heartbeat. Skipped while a sync is reading, so it never queues behind
+  # one; a minute later it goes.
+  - interval: 60s
+    then:
+      - if:
+          condition:
+            lambda: 'return id(on_basil) && !id(busy);'
+          then:
+            - script.execute: heartbeat
 
 # --- LVGL UI ------------------------------------------------------------------
 # Every screen. Each number is a ${substitution} the device profile fills in;
@@ -1460,6 +1921,8 @@ lvgl:
                         shadow_width: 0
                         on_click:
                           then:
+                            - lambda: 'id(unpair_armed) = false;'
+                            - script.execute: paint_server_info
                             - script.execute: sync_settings_widgets
                             - lvgl.page.show: settings_page
                             - script.execute: settings_autoclose
@@ -4130,7 +4593,7 @@ lvgl:
               # into empty space rather than pushing into the footer.
               - label:
                   id: lbl_msg
-                  text: "Reading Grocy..."
+                  text: "Reading..."
                   align: BOTTOM_MID
                   y: ${status_line_y}
                   width: 90%
@@ -4216,6 +4679,151 @@ lvgl:
                   long_mode: WRAP
                   text_color: ${color_text_dim}
                   text_font: ${font_label}
+
+    # -------------------------------------------------------------------------
+    # Pairing with Basil Server. This panel has no camera and no scanner, so
+    # the server's QR code is no use here: the address and the code are typed,
+    # on LVGL's own keyboard. Once, per server.
+    # -------------------------------------------------------------------------
+    - id: pair_page
+      bg_color: ${color_bg}
+      bg_opa: COVER
+      widgets:
+        - obj:
+            align: TOP_MID
+            width: 100%
+            height: ${banner_h}
+            radius: 0
+            bg_color: ${color_bg_dark}
+            bg_opa: COVER
+            border_width: 0
+            pad_all: 0
+            scrollable: false
+            widgets:
+              - label:
+                  text: "Basil"
+                  x: ${brand_x}
+                  align: LEFT_MID
+                  text_color: ${color_text}
+                  text_font: ${font_brand}
+              - image:
+                  id: img_leaf_pair
+                  src: basil_leaf
+                  x: ${leaf_x}
+                  align: LEFT_MID
+              - label:
+                  text: "Pair"
+                  x: ${page_title_x}
+                  align: RIGHT_MID
+                  text_color: ${color_text_dim}
+                  text_font: ${font_page}
+
+        - obj:
+            align: TOP_MID
+            y: ${pair_col_y}
+            width: ${pair_col_w}
+            height: SIZE_CONTENT
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            scrollable: false
+            layout:
+              type: flex
+              flex_flow: column
+              flex_align_main: start
+              flex_align_cross: center
+              pad_row: ${pair_pad_row}
+            widgets:
+              - label:
+                  id: lbl_pair_help
+                  text: ""
+                  width: 100%
+                  long_mode: WRAP
+                  text_color: ${color_text}
+                  text_font: ${font_label}
+              - label:
+                  text: "Server address"
+                  width: 100%
+                  text_color: ${color_text_dim}
+                  text_font: ${font_label}
+              - textarea:
+                  id: ta_server
+                  width: 100%
+                  height: ${pair_field_h}
+                  one_line: true
+                  max_length: 120
+                  placeholder_text: "http://192.168.1.10:9283"
+                  text_font: ${font_label}
+                  on_value:
+                    then:
+                      - lambda: 'id(typed_server) = x;'
+                  on_focus:
+                    then:
+                      - lvgl.keyboard.update:
+                          id: kb_pair
+                          textarea: ta_server
+                          mode: TEXT_LOWER
+              - label:
+                  text: "Pairing code"
+                  width: 100%
+                  text_color: ${color_text_dim}
+                  text_font: ${font_label}
+              - textarea:
+                  id: ta_code
+                  width: 100%
+                  height: ${pair_field_h}
+                  one_line: true
+                  max_length: 12
+                  placeholder_text: "8 letters and digits"
+                  text_font: ${font_label}
+                  on_value:
+                    then:
+                      - lambda: 'id(typed_code) = x;'
+                  on_focus:
+                    then:
+                      - lvgl.keyboard.update:
+                          id: kb_pair
+                          textarea: ta_code
+                          mode: TEXT_UPPER
+              - label:
+                  id: lbl_pair_msg
+                  text: ""
+                  width: 100%
+                  long_mode: WRAP
+                  text_color: ${color_text_dim}
+                  text_font: ${font_label}
+              - button:
+                  id: btn_pair
+                  width: ${done_w}
+                  height: ${item_btn_h}
+                  radius: ${item_btn_r}
+                  bg_color: ${color_text}
+                  bg_opa: COVER
+                  border_width: 0
+                  shadow_width: 0
+                  on_click:
+                    then:
+                      - script.execute: pair_run
+                  widgets:
+                    - label:
+                        text: "Pair"
+                        align: CENTER
+                        text_color: ${color_ink_dark}
+                        text_font: ${font_done}
+
+        # LVGL's keyboard, on whichever field has focus. Its OK key pairs.
+        - keyboard:
+            id: kb_pair
+            align: BOTTOM_MID
+            width: 100%
+            height: ${pair_kb_h}
+            textarea: ta_code
+            mode: TEXT_UPPER
+            items:
+              text_font: ${pair_kb_font}
+            on_ready:
+              then:
+                - script.execute: pair_run
 
     # -------------------------------------------------------------------------
     # One item, blown up. Four targets in a 2x2 grid rather than a row: four
@@ -5065,6 +5673,53 @@ lvgl:
                         text: "Resync products"
                         align: CENTER
                         text_color: ${color_text}
+                        text_font: ${font_label}
+
+              # Where the counts come from, in two lines. Painted by
+              # paint_server_info. Two lines and the footer font because the
+              # column is centred and only just clears the Done button with
+              # these two added: keep it that short.
+              - label:
+                  id: lbl_server_info
+                  text: ""
+                  width: 100%
+                  text_align: CENTER
+                  long_mode: WRAP
+                  text_color: ${color_text_dim}
+                  text_font: ${font_footer}
+              # Two taps, the first one arming it: unpairing takes the list
+              # away until somebody pairs the panel again.
+              - button:
+                  id: btn_unpair
+                  hidden: true
+                  width: ${done_w}
+                  height: ${item_btn_h}
+                  radius: ${item_btn_r}
+                  bg_color: ${color_bg_dark}
+                  bg_opa: COVER
+                  border_width: 0
+                  shadow_width: 0
+                  on_click:
+                    then:
+                      - if:
+                          condition:
+                            lambda: 'return id(unpair_armed);'
+                          then:
+                            - lambda: |-
+                                id(pair_msg) = "Unpaired. The panel stays on Basil Server's Devices card "
+                                               "until it is removed there.";
+                                id(pair_msg_bad) = false;
+                            - script.execute: unpair
+                          else:
+                            - lambda: 'id(unpair_armed) = true;'
+                            - script.execute: paint_server_info
+                            - script.execute: settings_autoclose
+                  widgets:
+                    - label:
+                        id: lbl_unpair
+                        text: "Unpair"
+                        align: CENTER
+                        text_color: ${color_error}
                         text_font: ${font_label}
 
         - button:

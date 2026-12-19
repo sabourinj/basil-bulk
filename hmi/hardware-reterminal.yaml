@@ -222,6 +222,23 @@ substitutions:
   done_w: "320"
   done_y: "-40"
 
+  # --- Pairing ---------------------------------------------------------------
+  # The column (help, two fields, the message, the Pair button) from just under
+  # the banner, and LVGL's keyboard along the bottom. Laid out on paper, not
+  # yet against the glass: the column's worst case (three lines of help, two
+  # of message) ends at about 770, and the keyboard starts at 1280 - 420 = 860.
+  # If the message ever runs to three lines it slides under the keyboard, so
+  # the first thing to shrink is pair_kb_h.
+  pair_col_y: "140"
+  pair_col_w: 90%
+  pair_pad_row: "10"
+  pair_field_h: "76"
+  pair_kb_h: "420"
+  # The keyboard's key labels. A built-in montserrat, because the keys use
+  # LVGL's own symbols (backspace, OK, the mode keys) and only the built-in
+  # fonts carry those glyphs.
+  pair_kb_font: montserrat_36
+
   # Font slots. LVGL's built-in montserrat_* come in one weight only, so the
   # bold ones are pulled from Google Fonts in font: below.
   font_title: font_bold_64      # the screen title / item name on the item page

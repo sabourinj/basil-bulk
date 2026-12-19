@@ -6,10 +6,16 @@
 #
 #   esphome -s device reterminal run basil-bulk.yaml
 #
-# Everything - behaviour, screens, the Grocy client - is in basil-bulk.yaml.
+# Everything - behaviour, screens, pairing, the API client - is in
+# basil-bulk.yaml.
 # The board and its size profile are in hardware-reterminal.yaml.
 substitutions:
   device: reterminal
+  # Optional: what the pairing screen's address field starts with.
+  # basil_server_hint: "http://192.168.1.10:9283"
+  # Optional, for a Grocy server instead of pairing with Basil Server:
+  # grocy_url: !secret grocy_url
+  # grocy_api_key: !secret grocy_api_key
 
 packages:
   bulk: !include basil-bulk.yaml
