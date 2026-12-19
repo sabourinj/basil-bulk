@@ -772,7 +772,7 @@ script:
                   root["name"] = App.get_friendly_name();
                   root["hostname"] = App.get_name();
                   root["hardware_id"] = get_mac_address_pretty();
-                  root["version"] = App.get_compilation_time();
+                  root["version"] = __DATE__ " " __TIME__;  // the build time (App.get_compilation_time() is gone in 2026.12)
                 capture_response: true
                 max_response_buffer_size: ${action_buffer}
                 on_response:
@@ -858,11 +858,11 @@ script:
       - http_request.post:
           url: !lambda 'return id(api_root) + "/basil/devices/me/heartbeat";'
           request_headers:
-            GROCY-API-KEY: !lambda 'return id(api_key);'
+            GROCY-API-KEY: !lambda 'return id(api_key).c_str();'
             Content-Type: application/json
             Accept: application/json
           json: |-
-            root["version"] = App.get_compilation_time();
+            root["version"] = __DATE__ " " __TIME__;  // the build time (App.get_compilation_time() is gone in 2026.12)
             root["uptime_sec"] = (uint32_t) (millis() / 1000);
             root["item_count"] = id(item_count);
             root["sync_age_sec"] = id(last_sync_ms) == 0 ? (int32_t) -1
@@ -894,7 +894,7 @@ script:
       - http_request.get:
           url: !lambda 'return id(api_root) + "/basil/devices/me/config";'
           request_headers:
-            GROCY-API-KEY: !lambda 'return id(api_key);'
+            GROCY-API-KEY: !lambda 'return id(api_key).c_str();'
             Accept: application/json
           capture_response: true
           max_response_buffer_size: ${action_buffer}
@@ -982,7 +982,7 @@ script:
             return id(api_root) + "/objects/products?order=name&limit=${page_size}&offset=" +
                    std::to_string(id(scan_offset));
           request_headers:
-            GROCY-API-KEY: !lambda 'return id(api_key);'
+            GROCY-API-KEY: !lambda 'return id(api_key).c_str();'
             Accept: application/json
           capture_response: true
           max_response_buffer_size: ${product_buffer}
@@ -1092,7 +1092,7 @@ script:
                   return id(api_root) + "/stock/products/" +
                          std::to_string(id(item_id)[id(amt_idx)]);
                 request_headers:
-                  GROCY-API-KEY: !lambda 'return id(api_key);'
+                  GROCY-API-KEY: !lambda 'return id(api_key).c_str();'
                   Accept: application/json
                 capture_response: true
                 max_response_buffer_size: ${detail_buffer}
@@ -1162,7 +1162,7 @@ script:
                   return id(api_root) + "/stock/products/" +
                          std::to_string(id(item_id)[id(act_idx)]) + "/consume";
                 request_headers:
-                  GROCY-API-KEY: !lambda 'return id(api_key);'
+                  GROCY-API-KEY: !lambda 'return id(api_key).c_str();'
                   Content-Type: application/json
                 json: |-
                   root["amount"] = id(act_amount);
@@ -1216,7 +1216,7 @@ script:
                   return id(api_root) + "/stock/products/" +
                          std::to_string(id(item_id)[id(act_idx)]) + "/inventory";
                 request_headers:
-                  GROCY-API-KEY: !lambda 'return id(api_key);'
+                  GROCY-API-KEY: !lambda 'return id(api_key).c_str();'
                   Content-Type: application/json
                 json: |-
                   root["new_amount"] = id(act_amount);
@@ -1264,7 +1264,7 @@ script:
             - http_request.post:
                 url: !lambda 'return id(api_root) + "/stock/shoppinglist/add-product";'
                 request_headers:
-                  GROCY-API-KEY: !lambda 'return id(api_key);'
+                  GROCY-API-KEY: !lambda 'return id(api_key).c_str();'
                   Content-Type: application/json
                 json: |-
                   root["product_id"] = id(item_id)[id(act_idx)];
@@ -4756,7 +4756,7 @@ lvgl:
                   text_font: ${font_label}
                   on_value:
                     then:
-                      - lambda: 'id(typed_server) = x;'
+                      - lambda: 'id(typed_server) = text;'
                   on_focus:
                     then:
                       - lvgl.keyboard.update:
@@ -4778,7 +4778,7 @@ lvgl:
                   text_font: ${font_label}
                   on_value:
                     then:
-                      - lambda: 'id(typed_code) = x;'
+                      - lambda: 'id(typed_code) = text;'
                   on_focus:
                     then:
                       - lvgl.keyboard.update:
