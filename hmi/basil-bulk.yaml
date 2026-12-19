@@ -956,6 +956,13 @@ script:
   - id: full_sync
     mode: restart
     then:
+      # Unpaired: there is no server to read, so pair first.
+      - if:
+          condition:
+            lambda: 'return id(api_root).empty();'
+          then:
+            - script.execute: show_pairing
+            - script.stop: full_sync
       - lambda: |-
           id(busy) = true;
           id(sync_phase) = 1;
@@ -1641,9 +1648,10 @@ script:
                 return secs[i] * 1000;
             - light.turn_off: backlight
             # A dark screen ends the session. Whoever walks up next should get
-            # the list, not somebody else's half-typed count.
+            # the list, not somebody else's half-typed count - or, unpaired,
+            # the pairing screen, since the list has nothing to show.
             - lambda: 'id(keypad_buf).clear();'
-            - lvgl.page.show: main_page
+            - script.execute: show_home
 
   # Leave the item, keypad or settings page after 60 s untouched, so none of
   # them can be left up on the shelf.
@@ -1652,7 +1660,20 @@ script:
     then:
       - delay: 60s
       - lambda: 'id(keypad_buf).clear();'
-      - lvgl.page.show: main_page
+      - script.execute: show_home
+
+  # Where the panel rests: the list when paired (or set up for Grocy), the
+  # pairing screen when not. Going to the list unpaired left it on "Reading
+  # Basil Server..." for good, with no way back to pairing.
+  - id: show_home
+    then:
+      - if:
+          condition:
+            lambda: 'return id(api_root).empty();'
+          then:
+            - script.execute: show_pairing
+          else:
+            - lvgl.page.show: main_page
 
   # The two value labels under the sliders, and nothing else. This is what a
   # slider's on_value calls. It used to call the script below, which writes
