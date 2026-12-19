@@ -199,7 +199,7 @@ revokes its key, and the panel goes back to the pairing screen.
 **Settings → Unpair** forgets the key on the panel itself (the address stays,
 so pairing again is only the code); remove it on the server too.
 
-Needs Basil Server 0.3.0 or later. An older one would pair the panel as a
+Needs Basil Server 0.3.1 or later. An older one would pair the panel as a
 Capture, and the panel refuses that and says so.
 
 ### With a Grocy server instead
