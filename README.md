@@ -120,8 +120,14 @@ happened. The keypad is the whole lower screen.
 
 **Settings.** How often to re-read the counts, the backlight timeout, and
 **Resync products** for when you have just ticked the userfield on something.
+When the backlight times out, the first touch only wakes the screen: it never
+reaches the button under your finger, so a thumb on a dark panel can't take
+one off a count. The next tap works as usual.
 
-**The banner** is the brand on the left and, on the right, four signal bars
+**The banner** is the brand on the left, set as the Basil app, Basil Web and
+Basil Capture's display set it: the *Basil* wordmark in bold Roboto with the
+leaf after it, on the same plum palette (`#5D3A50` body, `#422939` banner).
+On the right, on the right, four signal bars
 and a battery, read from the panel's own hardware: the charge-detect pin, and
 GPIO18 through the board's 2:1 divider mapped to a percentage by Seeed's
 discharge curve. The battery fills amber under 20%, red under 10%, and green
@@ -141,7 +147,7 @@ hmi/                        the firmware - one config, one board (so far)
   basil_pairing.h           pairing with Basil Server: the answers it reads
   hardware-reterminal.yaml  reTerminal D1001: its board and its sizes
   basil-bulk-reterminal.yaml  dashboard stub (picks reterminal)
-  secrets.example.yaml      wifi + API encryption key template
+  secrets.example.yaml      wifi, API key and web page login template
   basil_logo.png            the sprig in every banner
 tools/                      laptop-side helpers; the panel needs none of them
   setup_userfield.py        creates the `bulk` userfield in Grocy
@@ -161,7 +167,7 @@ one caveat, `list_rows`, below.
 
 ```bash
 cd hmi
-cp secrets.example.yaml secrets.yaml      # wifi and the API encryption key
+cp secrets.example.yaml secrets.yaml      # wifi, API key, web page login
 esphome -s device reterminal run basil-bulk.yaml
 ```
 
@@ -182,13 +188,22 @@ Server**:
 
 1. On Basil Server's admin page, open **Devices** and tap **Add a device**. It
    shows a code, good for ten minutes, and the server's address.
-2. On the panel, type the address and the code, and tap **Pair** (or the
-   keyboard's OK key).
+2. On the panel, tap a field and type the address and the code on the
+   keyboard, then tap **Pair** (or the keyboard's OK key). Or pair from a
+   phone instead (below).
 
 The panel has no camera and no scanner, so the QR code on that page is for
 Basil Capture; Bulk takes the same code typed. Set `basil_server_hint` in your
 stub to the server's address and the field starts filled in, so you only type
 the code.
+
+**From a phone.** While the keyboard is down, the pairing screen shows its
+own QR code: the panel's web page, `http://<its IP>/`. Scan it, sign in with
+`basil_bulk_web_username` and `basil_bulk_web_password` from `secrets.yaml`,
+fill in **Pair: Basil Server address** and **Pair: pairing code**, and press
+**Pair with Basil Server**. The fields fill in on the panel too, and
+**Pairing** on the page says how it went. The page is ESPHome's `web_server`;
+it also shows the battery and signal.
 
 The server answers with the panel's **own API key**, kept in the panel's flash
 and never published over the ESPHome API, and with its settings: which product
@@ -241,8 +256,9 @@ from that clone. `refresh: 0s` re-fetches every build, so a push to `main` is
 picked up by the next one.
 
 **`!secret` resolves against the Builder's own `secrets.yaml`, not this
-repo's.** It needs three keys: `wifi_ssid`, `wifi_password` and
-`basil_bulk_encryption_key` (plus `grocy_url` and `grocy_api_key` if you point
+repo's.** It needs five keys: `wifi_ssid`, `wifi_password`,
+`basil_bulk_encryption_key`, and `basil_bulk_web_username` and
+`basil_bulk_web_password` for the panel's web page (plus `grocy_url` and `grocy_api_key` if you point
 it at Grocy, above).
 
 That last one encrypts the ESPHome API — the channel `esphome logs` and Home

@@ -13,8 +13,9 @@
 # --- Pairing ------------------------------------------------------------------
 # Nothing about the server is compiled in. A panel that has never been paired
 # boots to the pairing screen: on Basil Server's admin page, open Devices and
-# tap Add a device, then type its address and the 8-character code here. The
-# server answers with this panel's own API key and its settings (which product
+# tap Add a device, then type its address and the 8-character code here - or
+# scan the QR code on the panel's pairing screen with a phone and enter them on
+# the panel's own web page (web_server:, behind a password). The server answers with this panel's own API key and its settings (which product
 # custom field marks a bulk item, which shopping list the cart button adds
 # to), and the panel keeps them in flash - see `text:` and basil_pairing.h.
 # From then on it sends a heartbeat every minute, refetches its settings when
@@ -174,6 +175,9 @@ substitutions:
   # flood of one of those colors, so it takes the same dark ink: white on
   # 0xA5D6A7 is about 1.9:1 and unreadable from across a kitchen.
   color_ink_dark: "0x5D3A50"
+  # Basil Web's --surface-solid: a raised plum, for the keys of the pairing
+  # keyboard and the fields above it, which sit on color_bg / color_bg_dark.
+  color_surface: "0x6A4560"
   # A row that is at or under its Grocy minimum gets a dot in this. Amber, not
   # red: red is for "this failed", and a low cupboard has not failed.
   color_low: "0xFFCC80"
@@ -249,6 +253,20 @@ wifi:
     ssid: "${friendly_name} Setup"
 
 captive_portal:
+
+# The page a phone opens from the pairing screen's QR code: the pairing
+# fields and the Pair button (`text:` and `button:` below), plus the battery
+# and signal readings. Behind a password from the Builder's secrets.yaml,
+# because whoever can press Pair here can point this panel at another server.
+# local: serves the page's script from the panel itself, so it works on a
+# network with no way out to the internet.
+web_server:
+  port: 80
+  version: 3
+  local: true
+  auth:
+    username: !secret basil_bulk_web_username
+    password: !secret basil_bulk_web_password
 
 ota:
   - platform: esphome
@@ -649,12 +667,71 @@ text:
     initial_value: "bulk"
     max_length: 40
 
-# This panel's own address, shown on the pairing screen for finding it later.
+  # --- Pairing from a phone ----------------------------------------------------
+  # The pairing screen's two fields, on the web page its QR code opens
+  # (web_server: below). Not internal, or the page wouldn't show them; not
+  # kept in flash, because they only matter until the Pair button is pressed.
+  # Setting one fills the field on the panel's screen too, so the panel and
+  # the phone are always pairing with the same thing.
+  - platform: template
+    id: web_pair_server
+    name: "Pair: Basil Server address"
+    icon: mdi:server-network
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: false
+    max_length: 120
+    on_value:
+      then:
+        - lambda: 'id(typed_server) = x;'
+        - lvgl.textarea.update:
+            id: ta_server
+            text: !lambda 'return x;'
+  - platform: template
+    id: web_pair_code
+    name: "Pair: pairing code"
+    icon: mdi:numeric
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: false
+    max_length: 12
+    on_value:
+      then:
+        - lambda: 'id(typed_code) = x;'
+        - lvgl.textarea.update:
+            id: ta_code
+            text: !lambda 'return x;'
+
+# The Pair button on the web page: the pairing screen's own Pair button.
+button:
+  - platform: template
+    id: web_pair_button
+    name: "Pair with Basil Server"
+    icon: mdi:link-variant
+    entity_category: config
+    on_press:
+      then:
+        - script.execute: pair_run
+
 text_sensor:
+  # This panel's own address: shown on the pairing screen for finding it
+  # later, and what its QR code opens.
   - platform: wifi_info
     ip_address:
       id: wifi_ip
       internal: true
+      on_value:
+        then:
+          - script.execute: paint_pairing
+  # What pairing last said, for whoever pressed Pair on the web page and
+  # can't see the panel's screen from where they are.
+  - platform: template
+    id: pair_status
+    name: "Pairing"
+    icon: mdi:link-variant
+    entity_category: diagnostic
 
 
 # --- Scripts -----------------------------------------------------------------
@@ -713,33 +790,53 @@ script:
       - lvgl.textarea.update:
           id: ta_server
           text: !lambda 'return id(typed_server);'
+      # The web page's address field starts with the same thing.
+      - lambda: |-
+          if (id(web_pair_server).state != id(typed_server))
+            id(web_pair_server).publish_state(id(typed_server));
+      - script.execute: pair_kb_hide
       - script.execute: paint_pairing
-      - if:
-          condition:
-            lambda: 'return id(typed_server).empty();'
-          then:
-            - lvgl.keyboard.update:
-                id: kb_pair
-                textarea: ta_server
-                mode: TEXT_LOWER
-          else:
-            - lvgl.keyboard.update:
-                id: kb_pair
-                textarea: ta_code
-                mode: TEXT_UPPER
       - lvgl.page.show: pair_page
+
+  # The pairing keyboard up over the QR code, or down to show it again.
+  - id: pair_kb_show
+    then:
+      - lvgl.widget.hide: pair_qr_box
+      - lvgl.widget.show: kb_pair
+  - id: pair_kb_hide
+    then:
+      - lvgl.widget.hide: kb_pair
+      - lvgl.widget.show: pair_qr_box
 
   - id: paint_pairing
     then:
       - lambda: |-
           std::string text = "On Basil Server's admin page, open Devices and tap Add a device. "
-                             "Type its address and code here.";
-          if (id(wifi_ip).has_state() && !id(wifi_ip).state.empty())
-            text += "\nThis panel is at " + id(wifi_ip).state;
+                             "Type its address and code here, or scan the code below with a phone.";
+          std::string host = std::string(App.get_name().c_str()) + ".local";
+          if (id(wifi_ip).has_state() && !id(wifi_ip).state.empty()) {
+            host = id(wifi_ip).state;
+            text += "\nThis panel is at " + host;
+          }
           lv_label_set_text(id(lbl_pair_help), text.c_str());
           lv_label_set_text(id(lbl_pair_msg), id(pair_msg).c_str());
           lv_obj_set_style_text_color(id(lbl_pair_msg),
               lv_color_hex(id(pair_msg_bad) ? ${color_error} : ${color_text_dim}), 0);
+          std::string qr = "Or pair from a phone: scan this, sign in to the panel, and enter the "
+                           "address and code there.\nhttp://" + host + "/";
+          lv_label_set_text(id(lbl_pair_qr), qr.c_str());
+          // What the web page's Pairing line says: the screen's message, or
+          // where things stand when there isn't one.
+          std::string status = id(pair_msg);
+          if (status.empty())
+            status = id(on_basil) ? "Paired with " + id(paired_server).state : std::string("Not paired");
+          if (id(pair_status).state != status) id(pair_status).publish_state(status);
+      - lvgl.qrcode.update:
+          id: qr_pair
+          text: !lambda |-
+            std::string host = std::string(App.get_name().c_str()) + ".local";
+            if (id(wifi_ip).has_state() && !id(wifi_ip).state.empty()) host = id(wifi_ip).state;
+            return "http://" + host + "/";
 
   # The Pair button, or the keyboard's OK key.
   - id: pair_run
@@ -810,6 +907,8 @@ script:
                         id(apply_config).execute(c.device_name, c.bulk_field, c.shopping_list_id,
                                                  c.config_version);
                         id(load_connection).execute();
+                        id(web_pair_code).publish_state("");
+                        id(paint_pairing).execute();
                         id(paired_now).execute();
                 on_error:
                   then:
@@ -1647,11 +1746,25 @@ script:
                 if (i > 5) i = 5;
                 return secs[i] * 1000;
             - light.turn_off: backlight
+            - lvgl.widget.show: wake_shield
             # A dark screen ends the session. Whoever walks up next should get
             # the list, not somebody else's half-typed count - or, unpaired,
             # the pairing screen, since the list has nothing to show.
             - lambda: 'id(keypad_buf).clear();'
             - script.execute: show_home
+
+  # Any touch, and the BOOT button on the back: the backlight on and the
+  # sleep timer restarted. Called from the touchscreen's on_release, so the
+  # touch that woke a dark screen has already been pressed and released on
+  # wake_shield by the time this runs; the short delay lets LVGL's next read
+  # finish with it before the shield goes and the screen takes taps again.
+  - id: screen_wake
+    mode: restart
+    then:
+      - light.turn_on: backlight
+      - script.execute: screen_sleep
+      - delay: 150ms
+      - lvgl.widget.hide: wake_shield
 
   # Leave the item, keypad or settings page after 60 s untouched, so none of
   # them can be left up on the shelf.
@@ -1772,6 +1885,48 @@ interval:
 # middle of an empty list and a red dot in the banner, because the rest of the
 # screen is still true until it comes back.
 lvgl:
+  # LVGL's default theme is blue (its primary palette), and every widget that
+  # does not set a color takes it: the slider tracks on Settings, the pairing
+  # screen's fields and its keyboard. These put them in the Basil palette
+  # instead; a color set on a widget below still wins over its theme.
+  theme:
+    slider:
+      bg_color: ${color_bg_dark}
+      bg_opa: COVER
+      indicator:
+        bg_color: ${color_success}
+      knob:
+        bg_color: ${color_text}
+    textarea:
+      bg_color: ${color_bg_dark}
+      bg_opa: COVER
+      text_color: ${color_text}
+      border_color: ${color_surface}
+      border_width: 2
+      radius: ${row_r}
+      focused:
+        border_color: ${color_success}
+      cursor:
+        border_color: ${color_success}
+      textarea_placeholder:
+        text_color: ${color_text_dim}
+    keyboard:
+      bg_color: ${color_bg_dark}
+      bg_opa: COVER
+      border_width: 0
+      items:
+        bg_color: ${color_surface}
+        bg_opa: COVER
+        text_color: ${color_text}
+        border_width: 0
+        shadow_width: 0
+        # The mode keys, backspace and OK.
+        checked:
+          bg_color: ${color_bg}
+        pressed:
+          bg_color: ${color_success}
+          text_color: ${color_ink_dark}
+
   # Above every page: the toast. The taps it answers happen on the item page
   # and the keypad, so a toast belonging to the list would be a reply
   # delivered to an empty room.
@@ -1809,6 +1964,24 @@ lvgl:
                 # always pairs them with DeepPurple content.
                 text_color: ${color_ink_dark}
                 text_font: ${font_label}
+      # While the screen is dark, a sheet over everything that takes the
+      # first touch, so the tap that wakes the panel only wakes it: without
+      # it, it landed on whatever was under the finger, and a thumb on a dark
+      # screen took one off a row's count. screen_sleep shows it with the
+      # backlight off; screen_wake hides it once LVGL has seen that touch out.
+      # Last in top_layer, so it is above the toast too.
+      - obj:
+          id: wake_shield
+          hidden: true
+          clickable: true
+          align: CENTER
+          width: 100%
+          height: 100%
+          radius: 0
+          bg_opa: TRANSP
+          border_width: 0
+          pad_all: 0
+          scrollable: false
 
   pages:
     - id: main_page
@@ -1840,18 +2013,34 @@ lvgl:
                   pad_all: 0
                   scrollable: false
                   widgets:
-                    - label:
-                        id: lbl_brand
-                        text: "Basil"
+                    - obj:
+                        # The wordmark leads and the leaf follows it, as the app's header
+                        # draws them and Basil Capture's banner does: bold Roboto, its
+                        # capitals a little shorter than the leaf, in a flex row that keeps
+                        # the gap whatever the wordmark measures.
                         x: ${brand_x}
                         align: LEFT_MID
-                        text_color: ${color_text}
-                        text_font: ${font_brand}
-                    - image:
-                        id: img_leaf
-                        src: basil_leaf
-                        x: ${leaf_x}
-                        align: LEFT_MID
+                        width: SIZE_CONTENT
+                        height: SIZE_CONTENT
+                        bg_opa: TRANSP
+                        border_width: 0
+                        pad_all: 0
+                        scrollable: false
+                        clickable: false
+                        layout:
+                          type: flex
+                          flex_flow: row
+                          flex_align_cross: center
+                          pad_column: ${brand_gap}
+                        widgets:
+                          - label:
+                              id: lbl_brand
+                              text: "Basil"
+                              text_color: ${color_text}
+                              text_font: ${font_wordmark}
+                          - image:
+                              id: img_leaf
+                              src: basil_leaf
                     # Signal and charge. The home screen does not name itself
                     # - "Basil" is already there, and "Bulk" under it was a
                     # label on the thing you are looking at - so this sits on
@@ -4649,17 +4838,33 @@ lvgl:
             pad_all: 0
             scrollable: false
             widgets:
-              - label:
-                  text: "Basil"
+              - obj:
+                  # The wordmark leads and the leaf follows it, as the app's header
+                  # draws them and Basil Capture's banner does: bold Roboto, its
+                  # capitals a little shorter than the leaf, in a flex row that keeps
+                  # the gap whatever the wordmark measures.
                   x: ${brand_x}
                   align: LEFT_MID
-                  text_color: ${color_text}
-                  text_font: ${font_brand}
-              - image:
-                  id: img_leaf_boot
-                  src: basil_leaf
-                  x: ${leaf_x}
-                  align: LEFT_MID
+                  width: SIZE_CONTENT
+                  height: SIZE_CONTENT
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+                  layout:
+                    type: flex
+                    flex_flow: row
+                    flex_align_cross: center
+                    pad_column: ${brand_gap}
+                  widgets:
+                    - label:
+                        text: "Basil"
+                        text_color: ${color_text}
+                        text_font: ${font_wordmark}
+                    - image:
+                        id: img_leaf_boot
+                        src: basil_leaf
 
         - obj:
             align: CENTER
@@ -4708,8 +4913,11 @@ lvgl:
 
     # -------------------------------------------------------------------------
     # Pairing with Basil Server. This panel has no camera and no scanner, so
-    # the server's QR code is no use here: the address and the code are typed,
-    # on LVGL's own keyboard. Once, per server.
+    # the server's QR code is no use here. Two ways in instead: type the
+    # address and the code on LVGL's own keyboard (tap a field and it comes
+    # up), or scan this panel's own QR code with a phone, which opens its
+    # web page (web_server: below) with the same two fields and a Pair button.
+    # Once, per server.
     # -------------------------------------------------------------------------
     - id: pair_page
       bg_color: ${color_bg}
@@ -4726,17 +4934,33 @@ lvgl:
             pad_all: 0
             scrollable: false
             widgets:
-              - label:
-                  text: "Basil"
+              - obj:
+                  # The wordmark leads and the leaf follows it, as the app's header
+                  # draws them and Basil Capture's banner does: bold Roboto, its
+                  # capitals a little shorter than the leaf, in a flex row that keeps
+                  # the gap whatever the wordmark measures.
                   x: ${brand_x}
                   align: LEFT_MID
-                  text_color: ${color_text}
-                  text_font: ${font_brand}
-              - image:
-                  id: img_leaf_pair
-                  src: basil_leaf
-                  x: ${leaf_x}
-                  align: LEFT_MID
+                  width: SIZE_CONTENT
+                  height: SIZE_CONTENT
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+                  layout:
+                    type: flex
+                    flex_flow: row
+                    flex_align_cross: center
+                    pad_column: ${brand_gap}
+                  widgets:
+                    - label:
+                        text: "Basil"
+                        text_color: ${color_text}
+                        text_font: ${font_wordmark}
+                    - image:
+                        id: img_leaf_pair
+                        src: basil_leaf
               - label:
                   text: "Pair"
                   x: ${page_title_x}
@@ -4783,12 +5007,16 @@ lvgl:
                   on_value:
                     then:
                       - lambda: 'id(typed_server) = text;'
-                  on_focus:
+                  # A click, not on_focus: a field keeps its focus when the
+                  # keyboard is put away, and tapping it again has to bring the
+                  # keyboard back.
+                  on_click:
                     then:
                       - lvgl.keyboard.update:
                           id: kb_pair
                           textarea: ta_server
                           mode: TEXT_LOWER
+                      - script.execute: pair_kb_show
               - label:
                   text: "Pairing code"
                   width: 100%
@@ -4805,12 +5033,16 @@ lvgl:
                   on_value:
                     then:
                       - lambda: 'id(typed_code) = text;'
-                  on_focus:
+                  # A click, not on_focus: a field keeps its focus when the
+                  # keyboard is put away, and tapping it again has to bring the
+                  # keyboard back.
+                  on_click:
                     then:
                       - lvgl.keyboard.update:
                           id: kb_pair
                           textarea: ta_code
                           mode: TEXT_UPPER
+                      - script.execute: pair_kb_show
               - label:
                   id: lbl_pair_msg
                   text: ""
@@ -4838,8 +5070,10 @@ lvgl:
                         text_font: ${font_done}
 
         # LVGL's keyboard, on whichever field has focus. Its OK key pairs.
+        # Down until a field is tapped; its keyboard key puts it away again.
         - keyboard:
             id: kb_pair
+            hidden: true
             align: BOTTOM_MID
             width: 100%
             height: ${pair_kb_h}
@@ -4850,6 +5084,54 @@ lvgl:
             on_ready:
               then:
                 - script.execute: pair_run
+            on_cancel:
+              then:
+                - script.execute: pair_kb_hide
+
+        # Where the keyboard goes while it is down: this panel's own address
+        # as a QR code, for pairing from a phone. The code sits on a white
+        # card, its quiet zone, or a phone's camera won't find its edges.
+        - obj:
+            id: pair_qr_box
+            align: BOTTOM_MID
+            width: 100%
+            height: ${pair_kb_h}
+            radius: 0
+            bg_color: ${color_bg_dark}
+            bg_opa: COVER
+            border_width: 0
+            pad_all: ${pair_qr_pad}
+            scrollable: false
+            layout:
+              type: flex
+              flex_flow: row
+              flex_align_main: start
+              flex_align_cross: center
+              pad_column: ${pair_qr_pad}
+            widgets:
+              - obj:
+                  width: SIZE_CONTENT
+                  height: SIZE_CONTENT
+                  radius: ${row_r}
+                  bg_color: 0xFFFFFF
+                  bg_opa: COVER
+                  border_width: 0
+                  pad_all: ${pair_qr_quiet}
+                  scrollable: false
+                  widgets:
+                    - qrcode:
+                        id: qr_pair
+                        size: ${pair_qr_size}
+                        light_color: 0xFFFFFF
+                        dark_color: 0x000000
+                        text: "http://basil-bulk.local/"
+              - label:
+                  id: lbl_pair_qr
+                  flex_grow: 1
+                  long_mode: WRAP
+                  text: ""
+                  text_color: ${color_text}
+                  text_font: ${font_label}
 
     # -------------------------------------------------------------------------
     # One item, blown up. Four targets in a 2x2 grid rather than a row: four
@@ -4870,17 +5152,33 @@ lvgl:
             pad_all: 0
             scrollable: false
             widgets:
-              - label:
-                  text: "Basil"
+              - obj:
+                  # The wordmark leads and the leaf follows it, as the app's header
+                  # draws them and Basil Capture's banner does: bold Roboto, its
+                  # capitals a little shorter than the leaf, in a flex row that keeps
+                  # the gap whatever the wordmark measures.
                   x: ${brand_x}
                   align: LEFT_MID
-                  text_color: ${color_text}
-                  text_font: ${font_brand}
-              - image:
-                  id: img_leaf_item
-                  src: basil_leaf
-                  x: ${leaf_x}
-                  align: LEFT_MID
+                  width: SIZE_CONTENT
+                  height: SIZE_CONTENT
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+                  layout:
+                    type: flex
+                    flex_flow: row
+                    flex_align_cross: center
+                    pad_column: ${brand_gap}
+                  widgets:
+                    - label:
+                        text: "Basil"
+                        text_color: ${color_text}
+                        text_font: ${font_wordmark}
+                    - image:
+                        id: img_leaf_item
+                        src: basil_leaf
               - label:
                   text: "Item"
                   x: ${page_title_x}
@@ -5568,17 +5866,33 @@ lvgl:
             pad_all: 0
             scrollable: false
             widgets:
-              - label:
-                  text: "Basil"
+              - obj:
+                  # The wordmark leads and the leaf follows it, as the app's header
+                  # draws them and Basil Capture's banner does: bold Roboto, its
+                  # capitals a little shorter than the leaf, in a flex row that keeps
+                  # the gap whatever the wordmark measures.
                   x: ${brand_x}
                   align: LEFT_MID
-                  text_color: ${color_text}
-                  text_font: ${font_brand}
-              - image:
-                  id: img_leaf_settings
-                  src: basil_leaf
-                  x: ${leaf_x}
-                  align: LEFT_MID
+                  width: SIZE_CONTENT
+                  height: SIZE_CONTENT
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+                  layout:
+                    type: flex
+                    flex_flow: row
+                    flex_align_cross: center
+                    pad_column: ${brand_gap}
+                  widgets:
+                    - label:
+                        text: "Basil"
+                        text_color: ${color_text}
+                        text_font: ${font_wordmark}
+                    - image:
+                        id: img_leaf_settings
+                        src: basil_leaf
               - label:
                   text: "Settings"
                   x: ${page_title_x}

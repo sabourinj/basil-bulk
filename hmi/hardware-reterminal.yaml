@@ -42,11 +42,12 @@ substitutions:
   # The logo is scaled from an 804x615 source.
   logo_size: 104x80
 
-  # Header banner: height, and where the wordmark, the leaf and the page name
-  # sit in it. Same as Basil Capture's, so the two panels read as one family.
+  # Header banner: height, where the wordmark starts, the gap between it and
+  # the leaf that follows (8/28 of the leaf, as in the app and on Basil
+  # Capture's display), and where the page name sits.
   banner_h: "120"
   brand_x: "36"
-  leaf_x: "186"
+  brand_gap: "23"
   page_title_x: "-36"
   # The page name and, under it on the main page, the battery and signal line.
   status_w: "120"
@@ -224,7 +225,8 @@ substitutions:
 
   # --- Pairing ---------------------------------------------------------------
   # The column (help, two fields, the message, the Pair button) from just under
-  # the banner, and LVGL's keyboard along the bottom. Laid out on paper, not
+  # the banner, and along the bottom LVGL's keyboard while a field is being
+  # typed in, or the QR code for pairing from a phone while it isn't. Laid out on paper, not
   # yet against the glass: the column's worst case (three lines of help, two
   # of message) ends at about 770, and the keyboard starts at 1280 - 420 = 860.
   # If the message ever runs to three lines it slides under the keyboard, so
@@ -234,6 +236,12 @@ substitutions:
   pair_pad_row: "10"
   pair_field_h: "76"
   pair_kb_h: "420"
+  # The QR code for pairing from a phone, in the keyboard's place while the
+  # keyboard is down: a white card (the code plus a quiet zone round it) at
+  # the left of the ${pair_kb_h} strip, its caption beside it.
+  pair_qr_size: "300"
+  pair_qr_quiet: "20"
+  pair_qr_pad: "40"
   # The keyboard's key labels. A built-in montserrat, because the keys use
   # LVGL's own symbols (backspace, OK, the mode keys) and only the built-in
   # fonts carry those glyphs.
@@ -242,7 +250,8 @@ substitutions:
   # Font slots. LVGL's built-in montserrat_* come in one weight only, so the
   # bold ones are pulled from Google Fonts in font: below.
   font_title: font_bold_64      # the screen title / item name on the item page
-  font_brand: montserrat_48     # "Basil" in the banner
+  font_wordmark: font_wordmark_98  # "Basil" in the banner, as the app sets it
+  font_brand: montserrat_48     # the Starting Up title
   font_page: montserrat_36      # the page name opposite it
   font_body: montserrat_48      # product name in a list row
   font_label: montserrat_36     # section labels, units, secondary text
@@ -406,10 +415,11 @@ touchscreen:
     id: d1001_touchscreen
     i2c_id: lcd_i2c
     model: SEEED-RETERMINAL-D1001
+    # Wakes the screen and restarts its sleep timer. The tap that wakes a dark
+    # screen goes no further: see wake_shield in basil-bulk.yaml.
     on_release:
       then:
-        - light.turn_on: backlight
-        - script.execute: screen_sleep
+        - script.execute: screen_wake
 
 # --- Battery ------------------------------------------------------------------
 # All four facts from the same BSP header: the pack is sensed on GPIO18
@@ -460,8 +470,7 @@ binary_sensor:
         pullup: true
     on_press:
       then:
-        - light.turn_on: backlight
-        - script.execute: screen_sleep
+        - script.execute: screen_wake
 
 # Regular text uses LVGL's built-in montserrat_32/36/48. Bold and icons come
 # from Google Fonts at compile time.
@@ -493,6 +502,19 @@ font:
     size: 48
     bpp: 4
     glyphs: " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+  # The wordmark in the banner, as the app sets it: Roboto Bold (Android's
+  # own bold), sized as the app sizes it against the leaf: leaf height / 0.82,
+  # so its capitals (0.72 of the size) stand a little shorter than the leaf.
+  # 80 / 0.82 is 98. Change logo_size and this together. Only the five
+  # letters it draws are kept.
+  - file:
+      type: gfonts
+      family: Roboto
+      weight: 700
+    id: font_wordmark_98
+    size: 98
+    bpp: 4
+    glyphs: "Basil"
   #   e8b8 = settings      e5d5 = refresh        e5c4 = arrow_back
   #   e5cb = chevron_left  e5cc = chevron_right  e854 = add_shopping_cart
   #   e3c9 = edit          e15b = remove (minus) e14a = backspace
