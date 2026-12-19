@@ -14,7 +14,8 @@ a time. You buy 48 AA batteries at Costco, you scan the case once, and from
 then on **this screen is where "how many are left?" is answered and
 corrected** — on a **reTerminal D1001** (ESP32-P4, 800x1280, 8")
 running [ESPHome](https://esphome.io/), talking straight to
-[Grocy](https://grocy.info/).
+[Basil Server](https://github.com/sabourinj/basil-server), or to a
+[Grocy](https://grocy.info/) server.
 
 It is a companion to [Basil Capture](https://github.com/sabourinj/basil-capture),
 which is the other half of the same problem: Capture is for things with a
@@ -23,14 +24,14 @@ was on the *box* — the batteries, the dishwasher tabs, the dog poop bags, the
 paper towels. Nobody prints a barcode on battery number 31.
 
 ```
-[reTerminal D1001]  ---- HTTPS/HTTP ---->  [Grocy]
+[reTerminal D1001]  ---- HTTPS/HTTP ---->  [Basil Server or Grocy]
    ESP32-P4, 8"                              REST API
    reads the list, draws it,
    consumes and corrects stock
 ```
 
 **No Pi, no MQTT, no broker, no Home Assistant in the path.** The panel is the
-Grocy client. If Grocy is up, this works; if it isn't, this says so. That is
+client. If the server is up, this works; if it isn't, this says so. That is
 the whole architecture — which also means there is exactly one copy of every
 number, in Grocy, and a count corrected on the panel is instantly the count in
 the Grocy web UI, in Basil Capture, and in the Basil phone app.
@@ -137,9 +138,10 @@ other pages do say which they are.
 hmi/                        the firmware - one config, one board (so far)
   basil-bulk.yaml           everything it does: the Grocy client, every screen
   basil_bulk.h              the parsing and formatting the lambdas lean on
+  basil_pairing.h           pairing with Basil Server: the answers it reads
   hardware-reterminal.yaml  reTerminal D1001: its board and its sizes
   basil-bulk-reterminal.yaml  dashboard stub (picks reterminal)
-  secrets.example.yaml      wifi + grocy url + api key template
+  secrets.example.yaml      wifi + API encryption key template
   basil_logo.png            the sprig in every banner
 tools/                      laptop-side helpers; the panel needs none of them
   setup_userfield.py        creates the `bulk` userfield in Grocy
@@ -159,7 +161,7 @@ one caveat, `list_rows`, below.
 
 ```bash
 cd hmi
-cp secrets.example.yaml secrets.yaml      # wifi, grocy url, grocy api key
+cp secrets.example.yaml secrets.yaml      # wifi and the API encryption key
 esphome -s device reterminal run basil-bulk.yaml
 ```
 
@@ -173,11 +175,49 @@ not from the vendor): `engineering_sample`, and the two LCD power-enable pins
 on the IO expander. If the build fails or the screen stays dark, those are the
 suspects, and they are commented as such.
 
-Get a Grocy API key from *Grocy → Settings → Manage API keys*. It can consume
-and correct stock, so treat it like a key to the pantry — and note that the
-panel sends it to whatever `grocy_url` says, so point that at your own server.
-A key per device is worth the ten seconds: revoking the panel's shouldn't take
-anything else down with it.
+## Pairing it with Basil Server
+
+Nothing about the server is compiled in. A new panel boots to **Pair with Basil
+Server**:
+
+1. On Basil Server's admin page, open **Devices** and tap **Add a device**. It
+   shows a code, good for ten minutes, and the server's address.
+2. On the panel, type the address and the code, and tap **Pair** (or the
+   keyboard's OK key).
+
+The panel has no camera and no scanner, so the QR code on that page is for
+Basil Capture; Bulk takes the same code typed. Set `basil_server_hint` in your
+stub to the server's address and the field starts filled in, so you only type
+the code.
+
+The server answers with the panel's **own API key**, kept in the panel's flash
+and never published over the ESPHome API, and with its settings: which product
+custom field marks a bulk item (`bulk` unless you change it), and which
+shopping list the cart button adds to. Both are set on the panel's row in the
+Devices card, and reach the panel within a minute. Removing the panel there
+revokes its key, and the panel goes back to the pairing screen.
+**Settings → Unpair** forgets the key on the panel itself (the address stays,
+so pairing again is only the code); remove it on the server too.
+
+Needs Basil Server 0.3.0 or later. An older one would pair the panel as a
+Capture, and the panel refuses that and says so.
+
+### With a Grocy server instead
+
+Grocy can't pair anything. Set its address and a key in your stub, and the
+panel skips pairing and runs from those, as it always has:
+
+```yaml
+substitutions:
+  device: reterminal
+  grocy_url: !secret grocy_url            # http://10.0.0.5:9283/api
+  grocy_api_key: !secret grocy_api_key
+```
+
+Get the key from *Grocy → Settings → Manage API keys*. It can consume and
+correct stock, so treat it like a key to the pantry, and make one per device:
+revoking the panel's shouldn't take anything else down with it.
+`grocy_bulk_field` and `grocy_list_id` set the other two settings.
 
 ### From ESPHome Builder, pulling this repo
 
@@ -201,11 +241,12 @@ from that clone. `refresh: 0s` re-fetches every build, so a push to `main` is
 picked up by the next one.
 
 **`!secret` resolves against the Builder's own `secrets.yaml`, not this
-repo's.** It needs five keys: `wifi_ssid`, `wifi_password`, `grocy_url`,
-`grocy_api_key` and `basil_bulk_encryption_key`.
+repo's.** It needs three keys: `wifi_ssid`, `wifi_password` and
+`basil_bulk_encryption_key` (plus `grocy_url` and `grocy_api_key` if you point
+it at Grocy, above).
 
 That last one encrypts the ESPHome API — the channel `esphome logs` and Home
-Assistant use, not the Grocy connection. Generate it with `openssl rand
+Assistant use, not the server connection. Generate it with `openssl rand
 -base64 32` and add it **before** the next build: the config references it,
 so a missing `!secret` is a build failure rather than a warning.
 
