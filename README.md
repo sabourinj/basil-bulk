@@ -7,7 +7,7 @@ corrected** — on a **reTerminal D1001** (ESP32-P4, 800x1280, 8")
 running [ESPHome](https://esphome.io/), talking straight to
 [Grocy](https://grocy.info/).
 
-It is a companion to [Basil Capture](https://github.com/sabourinj/Basil-Capture),
+It is a companion to [Basil Capture](https://github.com/sabourinj/basil-capture),
 which is the other half of the same problem: Capture is for things with a
 barcode, scanned as they are consumed. Bulk is for everything whose barcode
 was on the *box* — the batteries, the dishwasher tabs, the dog poop bags, the
@@ -180,7 +180,7 @@ substitutions:
 
 packages:
   bulk:
-    url: https://github.com/sabourinj/Basil-Bulk
+    url: https://github.com/sabourinj/basil-bulk
     ref: main
     files: [hmi/basil-bulk.yaml]
     refresh: 0s
