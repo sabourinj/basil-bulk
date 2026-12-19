@@ -1,4 +1,13 @@
-# Basil Bulk
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/header-dark.svg">
+    <img src="docs/header.svg" alt="Basil Bulk" height="64">
+  </picture>
+</h1>
+
+### *A touch panel for the things you buy by the case and use one at a time.*
+
+Part of [Basil](https://github.com/sabourinj/Basil): [Android](https://github.com/sabourinj/basil-android) · [Web](https://github.com/sabourinj/basil-web) · [Server](https://github.com/sabourinj/basil-server) · [Capture](https://github.com/sabourinj/basil-capture) · **Bulk**
 
 A touch panel for the household things that come in a case and get used one at
 a time. You buy 48 AA batteries at Costco, you scan the case once, and from
@@ -279,7 +288,7 @@ unit goes beside it — exist twice: in `hmi/basil_bulk.h` for the device, and i
 The paged scan is tested end to end against a Grocy-shaped stub server.
 
 ```bash
-cd tools && python3 -m unittest discover -s tests
+cd tools && uv run --no-project python -m unittest discover -s tests
 ```
 
 Keep the two copies in step. The tests only watch the Python one.
@@ -302,4 +311,4 @@ Keep the two copies in step. The tests only watch the Python one.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
