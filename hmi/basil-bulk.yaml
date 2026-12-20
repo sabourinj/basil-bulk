@@ -6068,7 +6068,7 @@ lvgl:
               # own; this is the one for "I just ticked the box in Grocy".
               - button:
                   id: btn_resync
-                  width: ${done_w}
+                  width: 100%
                   height: ${item_btn_h}
                   radius: ${item_btn_r}
                   bg_color: ${color_bg_dark}
@@ -6103,7 +6103,9 @@ lvgl:
               - button:
                   id: btn_unpair
                   hidden: true
-                  width: ${done_w}
+                  # The whole column: "Tap again to unpair" is about 380 px at
+                  # ${font_label}, and ${done_w} cut it off.
+                  width: 100%
                   height: ${item_btn_h}
                   radius: ${item_btn_r}
                   bg_color: ${color_bg_dark}
