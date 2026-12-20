@@ -150,6 +150,7 @@ hmi/                        the firmware - one config, one board (so far)
   basil_bulk.h              the parsing and formatting the lambdas lean on
   basil_pairing.h           pairing with Basil Server: the answers it reads
   basil_web.h               the phone pairing page and its sign-in
+  basil_web_logo.h          that page's leaf, a small PNG kept in flash
   hardware-reterminal.yaml  reTerminal D1001: its board and its sizes
   basil-bulk-reterminal.yaml  dashboard stub (picks reterminal)
   secrets.example.yaml      wifi + API encryption key template
@@ -186,12 +187,11 @@ not from the vendor): `engineering_sample`, and the two LCD power-enable pins
 on the IO expander. If the build fails or the screen stays dark, those are the
 suspects, and they are commented as such.
 
-**If the colors are wrong**, look at `panel_color_order` in the hardware
-profile. ESPHome's preset for this panel says RGB, but on the glass Basil's
-plum came out blue-violet with the green leaf still green, which is red and
-blue swapped, so the profile sets BGR. That is a guess from a photo, not yet
-checked on the panel: if the body is not plum (`#5D3A50`) after flashing, set
-it back to `RGB` in your stub's substitutions.
+**Colors.** ESPHome's preset for this panel says RGB, but on the glass Basil's
+plum came out blue-violet with the green leaf still green: red and blue
+swapped. The hardware profile's `panel_color_order` sets BGR, and that is
+confirmed on the panel (plum body, green leaf). If a different unit shows the
+opposite, set it back to `RGB` in your stub's substitutions.
 
 ## Pairing it with Basil Server
 
@@ -225,7 +225,9 @@ the way Basil Capture's web admin does:
   panel can't reach lets nobody in: unpair on the panel, and the QR code works
   again.
 
-There is no password of the panel's own to set or keep. The page is not
+The page wears Basil Capture's web admin's template: the same header (Basil,
+the leaf, *Bulk*), cards, sign-in card and credit line. There is no password
+of the panel's own to set or keep. The page is not
 ESPHome's `web_server` (which has only a fixed one) but a small page of the
 panel's own, `hmi/basil_web.h`, on the HTTP server `captive_portal` already
 runs.

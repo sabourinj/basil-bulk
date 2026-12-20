@@ -16,7 +16,9 @@
 //   * Grocy, set in the firmware: nothing to pair, and the page says so.
 //
 // Signed in, the page has the pairing screen's two fields and its Pair button,
-// and says what pairing last said.
+// says what pairing last said, and who is signed in. It looks like Capture's
+// page: the same header, cards, sign-in card and credit line. The leaf in its
+// header is basil_web_logo.h, served from flash at /logo.png.
 //
 // It is not ESPHome's web_server, which only knows a fixed username and
 // password. It is a handler on web_server_base, the HTTP server
@@ -33,6 +35,7 @@
 #pragma once
 
 #include "basil_bulk.h"
+#include "basil_web_logo.h"
 
 #include "esphome/components/web_server_base/web_server_base.h"
 #include "esphome/core/hal.h"
@@ -67,6 +70,7 @@ static const size_t MAX_SESSIONS = 4;
 struct Session {
   std::string id;
   uint32_t expires_ms = 0;
+  std::string name, username;  // the Basil Server user; empty: the setup link
 };
 
 struct State {
@@ -227,6 +231,7 @@ struct LoginJob {
   std::string server, username, password;
   bool ok = false;
   std::string message;  // why not
+  std::string name, user;  // who, when ok
   SemaphoreHandle_t done = xSemaphoreCreateBinary();
   ~LoginJob() {
     if (done != nullptr) vSemaphoreDelete(done);
@@ -284,6 +289,9 @@ inline void check_login(LoginJob &job) {
     job.message = name + " isn't an admin on Basil Server.";
     return;
   }
+  job.name = name;
+  job.user = jstr(doc["user"]["username"]);
+  if (job.user.empty()) job.user = job.username;
   job.ok = true;
 }
 
@@ -302,7 +310,7 @@ inline void login_task(void *arg) {
 /// Runs the check on its own task and waits for it. False with a message if
 /// the answer is no, or doesn't come.
 inline bool run_login(const std::string &server, const std::string &user, const std::string &pass,
-                      std::string *message) {
+                      std::string *message, std::string *name, std::string *username) {
   auto job = std::make_shared<LoginJob>();
   job->server = server;
   job->username = user;
@@ -322,46 +330,88 @@ inline bool run_login(const std::string &server, const std::string &user, const 
     return false;
   }
   *message = job->message;
+  *name = job->name;
+  *username = job->user;
   return job->ok;
 }
 
 // --- The page ------------------------------------------------------------------
+// Basil Capture's web admin's template (basil-capture/pi/web_admin.py: page(),
+// login_page(), pairing_card(), STYLE and CREDIT), so the two devices' pages
+// are one family: the same header, cards, sign-in card and credit line. The
+// style sheet is Capture's, cut to the rules this page uses.
 
 using esphome::web_server_idf::AsyncWebHandler;
 using esphome::web_server_idf::AsyncWebServerRequest;
 
+// The credit line at the foot of every page, as in the Android app's About.
+static const char *const CREDIT = "Developed with \u2764\ufe0f in Massachusetts by Justin Sabourin";
+
+static const char *const STYLE =
+    ":root{color-scheme:dark}"
+    "body{margin:0;padding:1.5rem;font:16px/1.5 system-ui,sans-serif;background:#5D3A50;color:#fff}"
+    "main{max-width:40rem;margin:0 auto}"
+    "h2{font-size:.95rem;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:#D3D3D3;"
+    "margin:0 0 .75rem}"
+    // Basil, the leaf, then what this part of Basil is, lighter. The leaf is
+    // 32px tall and the wordmark's capitals stand a little shorter.
+    "h1{margin:0 0 1rem;display:flex;align-items:center;gap:.25em;"
+    "font-family:Roboto,'Segoe UI',system-ui,-apple-system,sans-serif;font-weight:700;"
+    "font-size:calc(32px / .82);line-height:1}"
+    "h1 .module{font-weight:300;color:#D3D3D3}"
+    ".logo{height:32px;width:auto;aspect-ratio:84 / 64;flex:none}"
+    ".card{background:#422939;border-radius:12px;padding:1rem 1.25rem;margin-bottom:1rem}"
+    "dl{display:grid;grid-template-columns:auto 1fr;gap:.25rem 1rem;margin:0}"
+    "dt{color:#D3D3D3}dd{margin:0;word-break:break-word}"
+    "button{font:inherit;padding:.6rem 1rem;border-radius:999px;border:0;background:#fff;color:#5D3A50;"
+    "font-weight:600;cursor:pointer}"
+    "button.secondary{background:#8E6C88;color:#fff}"
+    "form{display:inline}"
+    "form.card{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}"
+    ".row{display:flex;gap:.5rem;flex-wrap:wrap}"
+    ".msg,.err{white-space:pre-wrap}"
+    ".msg{background:#A5D6A7;color:#422939}"
+    ".err{background:#EF9A9A;color:#422939}"
+    ".hint{color:#D3D3D3;font-size:14px;margin:-.5rem 0 1rem}"
+    ".credit{max-width:40rem;margin:2rem auto 1rem;text-align:center;color:#D3D3D3;font-size:13px;opacity:.8}"
+    "a{color:#fff}"
+    "form.pair{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}"
+    "form.signin input{font:inherit;padding:.6rem;border-radius:8px;border:0;flex:1 1 12rem;min-width:0}"
+    "form.signin .hint{flex-basis:100%;margin:.25rem 0 0}"
+    "input[type=password],form.pair input{font:inherit;padding:.6rem;border-radius:8px;border:0;"
+    "flex:1 1 12rem;min-width:0}";
+
 inline std::string page(const std::string &body, bool refresh = false) {
-  // Basil Web's dark palette (basil-web/basil/www/basil.css): the plum body,
-  // the darker banner, the pale green accent.
-  std::string out =
-      "<!DOCTYPE html><html lang=en><head><meta charset=utf-8>"
-      "<meta name=viewport content='width=device-width,initial-scale=1'>"
-      "<title>Basil Bulk</title>";
+  std::string out;
+  out.reserve(body.size() + 3072);
+  out += "<!doctype html><html><head><meta charset=utf-8>"
+         "<meta name=viewport content='width=device-width,initial-scale=1'>";
   if (refresh) out += "<meta http-equiv=refresh content=2>";
-  out +=
-      "<style>"
-      "body{margin:0;background:#5d3a50;color:#fbf6f9;font:16px/1.45 system-ui,-apple-system,'Segoe UI',sans-serif}"
-      "header{background:#422939;padding:14px 20px;display:flex;align-items:baseline;gap:10px}"
-      "header b{font:700 28px Roboto,system-ui,sans-serif}header span{opacity:.7}"
-      "main{max-width:480px;margin:0 auto;padding:20px}"
-      "label{display:block;margin:14px 0 4px;opacity:.8}"
-      "input{box-sizing:border-box;width:100%;padding:12px;font:inherit;color:#fbf6f9;"
-      "background:rgba(0,0,0,.16);border:1px solid rgba(255,255,255,.16);border-radius:10px}"
-      "input:focus{outline:2px solid #a5d6a7;border-color:transparent}"
-      "button{margin-top:18px;width:100%;padding:13px;font:600 16px system-ui,sans-serif;border:0;"
-      "border-radius:16px;background:#a5d6a7;color:#1f3d22}"
-      "button.quiet{background:transparent;color:#fbf6f9;border:1px solid rgba(255,255,255,.4)}"
-      ".msg{padding:12px 14px;border-radius:10px;background:rgba(255,255,255,.08);margin:14px 0}"
-      ".bad{background:rgba(239,154,154,.16);color:#ef9a9a}"
-      "</style></head><body><header><b>Basil</b><span>Bulk</span></header><main>";
+  out += "<title>Basil Bulk</title><link rel=icon href='/logo.png'><style>";
+  out += STYLE;
+  // Basil, the leaf, then Bulk, as in the README's header. alt is empty on
+  // purpose: the words are right beside it.
+  out += "</style></head><body><main><h1 aria-label='Basil Bulk'><span>Basil</span>"
+         "<img src='/logo.png' class=logo alt=''><span class=module>Bulk</span></h1>";
   out += body;
-  out += "</main></body></html>";
+  out += "</main><footer class=credit>";
+  out += CREDIT;
+  out += "</footer></body></html>";
   return out;
 }
 
-inline std::string msg_box(const std::string &text, bool bad) {
+inline std::string card_note(const std::string &text, bool bad) {
   if (text.empty()) return "";
-  return std::string("<p class='msg") + (bad ? " bad" : "") + "'>" + html(text) + "</p>";
+  return std::string("<div class='card ") + (bad ? "err" : "msg") + "'>" + html(text) + "</div>";
+}
+
+/// "http://192.168.1.10:9283" as "192.168.1.10:9283", as Capture's sign-in
+/// card names the server.
+inline std::string host_of(const std::string &server) {
+  size_t at = server.find("://");
+  std::string host = at == std::string::npos ? server : server.substr(at + 3);
+  while (!host.empty() && host.back() == '/') host.pop_back();
+  return host;
 }
 
 class Handler : public AsyncWebHandler {
@@ -369,18 +419,22 @@ class Handler : public AsyncWebHandler {
   bool canHandle(AsyncWebServerRequest *request) const override {
     std::array<char, AsyncWebServerRequest::URL_BUF_SIZE> buf;
     std::string url = request->url_to(buf).str();
-    return url == "/" || url == "/login" || url == "/pair" || url == "/logout";
+    return url == "/" || url == "/login" || url == "/pair" || url == "/logout" || url == "/logo.png";
   }
 
   void handleRequest(AsyncWebServerRequest *request) override {
     std::array<char, AsyncWebServerRequest::URL_BUF_SIZE> buf;
     std::string url = request->url_to(buf).str();
     bool post = request->method() == HTTP_POST;
+    if (url == "/logo.png") {
+      // Straight from flash: no copy on the server task's small stack.
+      auto *res = request->beginResponse(200, "image/png", LOGO_PNG, LOGO_PNG_LEN);
+      res->addHeader("Cache-Control", "max-age=86400");
+      return request->send(res);
+    }
     std::string sid = cookie_(request);
     if (url == "/" && !post) {
       if (request->hasArg("setup")) return this->setup_(request, request->arg("setup"));
-      if (request->hasArg("paired")) return this->show_(request, sid, "Paired. To change it, sign in with a Basil "
-                                                                      "Server admin.", false);
       return this->show_(request, sid, "", false);
     }
     if (url == "/login" && post) return this->login_(request);
@@ -410,22 +464,27 @@ class Handler : public AsyncWebHandler {
     return "";
   }
 
-  /// Signed in? Renews the session if so.
-  static bool signed_in_(const std::string &sid) {
-    if (sid.empty()) return false;
-    State &s = state();
-    std::lock_guard<std::mutex> g(s.lock);
+  /// The session `sid` names, renewed, or nullptr. Call with the lock held.
+  static Session *find_(State &s, const std::string &sid) {
+    if (sid.empty()) return nullptr;
     uint32_t now = esphome::millis();
     for (auto &x : s.sessions) {
       if (alive(x, now) && same(x.id, sid)) {
         x.expires_ms = now + SESSION_MS;
-        return true;
+        return &x;
       }
     }
-    return false;
+    return nullptr;
   }
 
-  static std::string start_() {
+  static bool signed_in_(const std::string &sid) {
+    State &s = state();
+    std::lock_guard<std::mutex> g(s.lock);
+    return find_(s, sid) != nullptr;
+  }
+
+  /// `name`: the Basil Server user, or empty for the setup link.
+  static std::string start_(const std::string &name, const std::string &username) {
     State &s = state();
     std::lock_guard<std::mutex> g(s.lock);
     uint32_t now = esphome::millis();
@@ -440,6 +499,8 @@ class Handler : public AsyncWebHandler {
     }
     slot->id = random_hex(24);
     slot->expires_ms = now + SESSION_MS;
+    slot->name = name;
+    slot->username = username;
     return slot->id;
   }
 
@@ -454,10 +515,10 @@ class Handler : public AsyncWebHandler {
   /// 200 with the cookie, then on to the page. Not a 302 with the cookie:
   /// this server only sends a fixed set of status codes, and a meta refresh
   /// also takes the token out of the address bar.
-  static void sign_in_(AsyncWebServerRequest *request) {
-    std::string sid = start_();
+  static void sign_in_(AsyncWebServerRequest *request, const std::string &name, const std::string &username) {
+    std::string sid = start_(name, username);
     std::string cookie = std::string(COOKIE) + "=" + sid + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200";
-    std::string body = "<!DOCTYPE html><meta http-equiv=refresh content='0;url=/'><a href='/'>Continue</a>";
+    std::string body = "<!doctype html><meta http-equiv=refresh content='0;url=/'><a href='/'>Continue</a>";
     auto *res = request->beginResponse(200, "text/html; charset=utf-8", body);
     res->addHeader("Set-Cookie", cookie.c_str());
     res->addHeader("Cache-Control", "no-store");
@@ -480,7 +541,7 @@ class Handler : public AsyncWebHandler {
       current = s.setup_token;
       mode = s.mode;
     }
-    if (mode == UNPAIRED && same(token, current)) return sign_in_(request);
+    if (mode == UNPAIRED && same(token, current)) return sign_in_(request, "", "");
     std::string why = mode == UNPAIRED ? "That link is out of date. Scan the code on the panel's pairing screen again."
                                        : "That link no longer works: this panel is paired. Sign in with a Basil "
                                          "Server admin to change it.";
@@ -489,8 +550,8 @@ class Handler : public AsyncWebHandler {
 
   void show_(AsyncWebServerRequest *request, const std::string &sid, const std::string &note, bool note_bad) {
     int mode;
-    std::string server, status;
-    bool bad, busy;
+    std::string server, status, name, username;
+    bool bad, busy, in;
     {
       State &s = state();
       std::lock_guard<std::mutex> g(s.lock);
@@ -499,40 +560,74 @@ class Handler : public AsyncWebHandler {
       status = s.status;
       bad = s.status_bad;
       busy = s.busy;
+      Session *x = find_(s, sid);
+      in = x != nullptr;
+      if (in) {
+        name = x->name;
+        username = x->username;
+      }
     }
-    std::string body = msg_box(note, note_bad);
+    std::string body = card_note(note, note_bad);
     if (mode == GROCY) {
-      body += "<p>This panel runs from a Grocy server set in its firmware, so there is nothing to pair.</p>";
+      body += "<div class=card><h2>Grocy</h2><p style='margin:0'>This panel runs from a Grocy server set in "
+              "its firmware, so there is nothing to pair.</p></div>";
       return send_page_(request, body);
     }
-    if (!signed_in_(sid)) {
+    if (!in) {
       if (mode == UNPAIRED) {
-        body += "<p>This panel isn't paired yet. Scan the QR code on its pairing screen to pair it from here.</p>";
+        body += "<div class=card><h2>Basil Server</h2><p style='margin:0'>This panel isn't paired yet. Scan "
+                "the QR code on its pairing screen to pair it from here.</p></div>";
         return send_page_(request, body, false, 401);
       }
-      body += "<p>Paired with Basil Server at " + html(server) +
-              ". Sign in with a Basil Server admin to pair it again.</p>"
-              "<form method=post action=/login>"
-              "<label for=u>Username</label><input id=u name=username autocomplete=username autofocus required>"
-              "<label for=p>Password</label><input id=p name=password type=password "
-              "autocomplete=current-password required>"
-              "<button>Sign in</button></form>";
+      // Capture's login_page(), as it is when paired.
+      body += "<form class='card signin' method=post action='/login'>"
+              "<input name=username placeholder='Username' autocomplete=username autofocus required "
+              "aria-label=Username>"
+              "<input type=password name=password placeholder='Password' autocomplete=current-password "
+              "required aria-label=Password>"
+              "<button>Sign in</button>"
+              "<p class=hint>Your Basil Server account, at " +
+              html(host_of(server)) + ". Admins only.</p></form>";
       return send_page_(request, body, false, 401);
     }
-    if (status.empty())
-      status = mode == PAIRED ? "Paired with Basil Server at " + server : std::string("Not paired");
-    body += msg_box(status, bad);
-    body +=
-        "<p>On Basil Server's admin page, open Devices and tap Add a device. Enter its address and code "
-        "here.</p><form method=post action=/pair>"
-        "<label for=s>Basil Server address</label><input id=s name=server inputmode=url "
-        "placeholder='http://192.168.1.10:9283' value='" +
-        html(server) +
-        "' required>"
-        "<label for=c>Pairing code</label><input id=c name=code autocapitalize=characters "
-        "autocomplete=off placeholder='8 letters and digits' required>"
-        "<button>Pair</button></form>"
-        "<form method=post action=/logout><button class=quiet>Sign out</button></form>";
+    // What pairing last said, as Capture shows an action's outcome.
+    if (!status.empty()) body += card_note(status, bad);
+
+    // Capture's pairing_card(), without the folding.
+    body += "<div class=card><h2>Basil Server</h2>";
+    if (mode == PAIRED) {
+      body += "<dl style='margin-bottom:.75rem'><dt>Server</dt><dd>" + html(server) +
+              "</dd><dt>Status</dt><dd>Paired</dd></dl>"
+              "<p class=hint style='margin:0 0 .75rem'>To pair it again, with this server or another, add a "
+              "device on Basil Server's admin page and enter its address and code.</p>";
+    } else {
+      body += "<p class=hint style='margin-top:0'>On Basil Server's admin page, open Devices and tap Add a "
+              "device, then type the server's address and the code here.</p>";
+    }
+    body += "<form method=post action='/pair' class=pair>"
+            "<input name=server placeholder='http://192.168.1.10:9283' aria-label='Basil Server address' "
+            "inputmode=url spellcheck=false value='" +
+            html(server) +
+            "'>"
+            "<input name=code placeholder='Pairing code' aria-label='Pairing code' spellcheck=false "
+            "autocomplete=off autocapitalize=characters>"
+            "<button>" +
+            std::string(mode == PAIRED ? "Pair again" : "Pair") + "</button></form></div>";
+
+    // Capture's Account card.
+    std::string who, how;
+    if (name.empty()) {
+      who = "This panel's setup link";
+      how = "The QR code on its pairing screen";
+    } else {
+      who = html(name);
+      if (!username.empty() && username != name) who += " <span class=hint>&middot; " + html(username) + "</span>";
+      how = "Basil Server";
+    }
+    body += "<div class=card><h2>Account</h2><dl><dt>Signed in as</dt><dd>" + who + "</dd><dt>With</dt><dd>" +
+            how +
+            "</dd></dl><form method=post action='/logout' class=row style='margin-top:.75rem'>"
+            "<button class=secondary>Sign out</button></form></div>";
     send_page_(request, body, busy);
   }
 
@@ -546,10 +641,10 @@ class Handler : public AsyncWebHandler {
       server = s.server;
     }
     if (mode != PAIRED) return request->redirect("/");
-    std::string message;
-    if (run_login(server, request->arg("username"), request->arg("password"), &message)) {
-      ESP_LOGI(TAG, "Signed in: %s", request->arg("username").c_str());
-      return sign_in_(request);
+    std::string message, name, username;
+    if (run_login(server, request->arg("username"), request->arg("password"), &message, &name, &username)) {
+      ESP_LOGI(TAG, "Signed in: %s", username.c_str());
+      return sign_in_(request, name, username);
     }
     ESP_LOGW(TAG, "Sign-in refused: %s", message.c_str());
     this->show_(request, "", message, true);

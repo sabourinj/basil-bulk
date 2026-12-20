@@ -37,9 +37,8 @@ substitutions:
   # The panel's red/blue order. ESPHome's SEEED-RETERMINAL-D1001 preset says
   # RGB, and with it Basil's plum (0x5D3A50) came out a medium blue-violet on
   # the glass while the green leaf and white text stayed right: red and blue
-  # swapped. BGR is a guess from a photo of that, not yet checked on the
-  # panel. If the body is still not plum after flashing - blue-violet, or a
-  # green leaf turned blue - put this back to RGB.
+  # swapped. BGR fixed it (checked on the panel, December 2026: plum body,
+  # green leaf). Set RGB only for a panel that shows the opposite.
   panel_color_order: BGR
 
   # --- Size profile ----------------------------------------------------------

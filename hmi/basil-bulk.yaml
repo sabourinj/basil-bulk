@@ -195,6 +195,7 @@ esphome:
     - basil_bulk.h
     - basil_pairing.h
     - basil_web.h
+    - basil_web_logo.h
   # priority -100 runs late: ESPHome holds boot here until Wi-Fi is up, so the
   # first thing we do already has a network. The short delay lets the first
   # LVGL layout pass settle before anything is repainted over it.
