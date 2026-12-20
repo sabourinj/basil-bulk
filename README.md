@@ -145,9 +145,10 @@ hmi/                        the firmware - one config, one board (so far)
   basil-bulk.yaml           everything it does: the Grocy client, every screen
   basil_bulk.h              the parsing and formatting the lambdas lean on
   basil_pairing.h           pairing with Basil Server: the answers it reads
+  basil_web.h               the phone pairing page and its sign-in
   hardware-reterminal.yaml  reTerminal D1001: its board and its sizes
   basil-bulk-reterminal.yaml  dashboard stub (picks reterminal)
-  secrets.example.yaml      wifi, API key and web page login template
+  secrets.example.yaml      wifi + API encryption key template
   basil_logo.png            the sprig in every banner
 tools/                      laptop-side helpers; the panel needs none of them
   setup_userfield.py        creates the `bulk` userfield in Grocy
@@ -167,7 +168,7 @@ one caveat, `list_rows`, below.
 
 ```bash
 cd hmi
-cp secrets.example.yaml secrets.yaml      # wifi, API key, web page login
+cp secrets.example.yaml secrets.yaml      # wifi and the API encryption key
 esphome -s device reterminal run basil-bulk.yaml
 ```
 
@@ -204,13 +205,26 @@ Basil Capture; Bulk takes the same code typed. Set `basil_server_hint` in your
 stub to the server's address and the field starts filled in, so you only type
 the code.
 
-**From a phone.** While the keyboard is down, the pairing screen shows its
-own QR code: the panel's web page, `http://<its IP>/`. Scan it, sign in with
-`basil_bulk_web_username` and `basil_bulk_web_password` from `secrets.yaml`,
-fill in **Pair: Basil Server address** and **Pair: pairing code**, and press
-**Pair with Basil Server**. The fields fill in on the panel too, and
-**Pairing** on the page says how it went. The page is ESPHome's `web_server`;
-it also shows the battery and signal.
+**From a phone.** While the keyboard is down, the pairing screen shows a QR
+code of the panel's own web page, on port 80: `http://<its IP>/`. It signs in
+the way Basil Capture's web admin does:
+
+* **Unpaired**, the QR code carries a setup token the panel makes for itself,
+  and scanning it signs the phone straight in. Enter the server's address and
+  code, and tap **Pair**. The fields fill in on the panel too, and the page
+  says how pairing went. The token works only while the panel is unpaired:
+  pairing forgets it, and **Settings → Unpair** makes a new one.
+* **Paired**, `http://<its IP>/` asks for a Basil Server username and
+  password. The panel checks them with the server it is paired with, lets in
+  only that server's admins, and signs in for 12 hours. That is how to pair it
+  again, with another server or after removing it, from a phone. A server the
+  panel can't reach lets nobody in: unpair on the panel, and the QR code works
+  again.
+
+There is no password of the panel's own to set or keep. The page is not
+ESPHome's `web_server` (which has only a fixed one) but a small page of the
+panel's own, `hmi/basil_web.h`, on the HTTP server `captive_portal` already
+runs.
 
 The server answers with the panel's **own API key**, kept in the panel's flash
 and never published over the ESPHome API, and with its settings: which product
@@ -263,9 +277,8 @@ from that clone. `refresh: 0s` re-fetches every build, so a push to `main` is
 picked up by the next one.
 
 **`!secret` resolves against the Builder's own `secrets.yaml`, not this
-repo's.** It needs five keys: `wifi_ssid`, `wifi_password`,
-`basil_bulk_encryption_key`, and `basil_bulk_web_username` and
-`basil_bulk_web_password` for the panel's web page (plus `grocy_url` and `grocy_api_key` if you point
+repo's.** It needs three keys: `wifi_ssid`, `wifi_password` and
+`basil_bulk_encryption_key` (plus `grocy_url` and `grocy_api_key` if you point
 it at Grocy, above).
 
 That last one encrypts the ESPHome API — the channel `esphome logs` and Home

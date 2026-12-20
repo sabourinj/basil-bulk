@@ -15,7 +15,7 @@
 # boots to the pairing screen: on Basil Server's admin page, open Devices and
 # tap Add a device, then type its address and the 8-character code here - or
 # scan the QR code on the panel's pairing screen with a phone and enter them on
-# the panel's own web page (web_server:, behind a password). The server answers with this panel's own API key and its settings (which product
+# the panel's own web page (basil_web.h). The server answers with this panel's own API key and its settings (which product
 # custom field marks a bulk item, which shopping list the cart button adds
 # to), and the panel keeps them in flash - see `text:` and basil_pairing.h.
 # From then on it sends a heartbeat every minute, refetches its settings when
@@ -191,6 +191,7 @@ esphome:
   includes:
     - basil_bulk.h
     - basil_pairing.h
+    - basil_web.h
   # priority -100 runs late: ESPHome holds boot here until Wi-Fi is up, so the
   # first thing we do already has a network. The short delay lets the first
   # LVGL layout pass settle before anything is repainted over it.
@@ -198,6 +199,8 @@ esphome:
     priority: -100
     then:
       - lvgl.page.show: boot_page
+      # The phone pairing page (basil_web.h), on the HTTP server.
+      - lambda: 'basil_web::begin();'
       - delay: 500ms
       # Which server, and with which key: the stub's Grocy, the paired Basil
       # Server out of flash, or neither yet.
@@ -254,19 +257,12 @@ wifi:
 
 captive_portal:
 
-# The page a phone opens from the pairing screen's QR code: the pairing
-# fields and the Pair button (`text:` and `button:` below), plus the battery
-# and signal readings. Behind a password from the Builder's secrets.yaml,
-# because whoever can press Pair here can point this panel at another server.
-# local: serves the page's script from the panel itself, so it works on a
-# network with no way out to the internet.
-web_server:
-  port: 80
-  version: 3
-  local: true
-  auth:
-    username: !secret basil_bulk_web_username
-    password: !secret basil_bulk_web_password
+# captive_portal brings in ESPHome's HTTP server (web_server_base, port 80),
+# and basil_web.h puts the panel's own pairing page on it: what a phone opens
+# from the pairing screen's QR code. Not ESPHome's web_server, which only
+# signs in with a fixed password: this page signs in as Basil Capture's does,
+# with a setup token in the QR code while unpaired and a Basil Server admin's
+# username and password once paired. See basil_web.h.
 
 ota:
   - platform: esphome
@@ -667,54 +663,6 @@ text:
     initial_value: "bulk"
     max_length: 40
 
-  # --- Pairing from a phone ----------------------------------------------------
-  # The pairing screen's two fields, on the web page its QR code opens
-  # (web_server: below). Not internal, or the page wouldn't show them; not
-  # kept in flash, because they only matter until the Pair button is pressed.
-  # Setting one fills the field on the panel's screen too, so the panel and
-  # the phone are always pairing with the same thing.
-  - platform: template
-    id: web_pair_server
-    name: "Pair: Basil Server address"
-    icon: mdi:server-network
-    entity_category: config
-    mode: text
-    optimistic: true
-    restore_value: false
-    max_length: 120
-    on_value:
-      then:
-        - lambda: 'id(typed_server) = x;'
-        - lvgl.textarea.update:
-            id: ta_server
-            text: !lambda 'return x;'
-  - platform: template
-    id: web_pair_code
-    name: "Pair: pairing code"
-    icon: mdi:numeric
-    entity_category: config
-    mode: text
-    optimistic: true
-    restore_value: false
-    max_length: 12
-    on_value:
-      then:
-        - lambda: 'id(typed_code) = x;'
-        - lvgl.textarea.update:
-            id: ta_code
-            text: !lambda 'return x;'
-
-# The Pair button on the web page: the pairing screen's own Pair button.
-button:
-  - platform: template
-    id: web_pair_button
-    name: "Pair with Basil Server"
-    icon: mdi:link-variant
-    entity_category: config
-    on_press:
-      then:
-        - script.execute: pair_run
-
 text_sensor:
   # This panel's own address: shown on the pairing screen for finding it
   # later, and what its QR code opens.
@@ -725,13 +673,6 @@ text_sensor:
       on_value:
         then:
           - script.execute: paint_pairing
-  # What pairing last said, for whoever pressed Pair on the web page and
-  # can't see the panel's screen from where they are.
-  - platform: template
-    id: pair_status
-    name: "Pairing"
-    icon: mdi:link-variant
-    entity_category: diagnostic
 
 
 # --- Scripts -----------------------------------------------------------------
@@ -773,6 +714,14 @@ script:
             id(on_basil) = false;
             id(server_word) = "Basil Server";
           }
+          // What the web page lets in: a setup token while unpaired, a Basil
+          // Server admin once paired, nobody to pair for a Grocy.
+          if (!std::string("${grocy_url}").empty())
+            basil_web::set_state(basil_web::GROCY, "");
+          else if (id(on_basil))
+            basil_web::set_state(basil_web::PAIRED, id(paired_server).state);
+          else
+            basil_web::set_state(basil_web::UNPAIRED, "");
       - script.execute: paint_server_info
 
   # The pairing screen, its address filled in from what was last paired with
@@ -790,10 +739,6 @@ script:
       - lvgl.textarea.update:
           id: ta_server
           text: !lambda 'return id(typed_server);'
-      # The web page's address field starts with the same thing.
-      - lambda: |-
-          if (id(web_pair_server).state != id(typed_server))
-            id(web_pair_server).publish_state(id(typed_server));
       - script.execute: pair_kb_hide
       - script.execute: paint_pairing
       - lvgl.page.show: pair_page
@@ -822,21 +767,18 @@ script:
           lv_label_set_text(id(lbl_pair_msg), id(pair_msg).c_str());
           lv_obj_set_style_text_color(id(lbl_pair_msg),
               lv_color_hex(id(pair_msg_bad) ? ${color_error} : ${color_text_dim}), 0);
-          std::string qr = "Or pair from a phone: scan this, sign in to the panel, and enter the "
-                           "address and code there.\nhttp://" + host + "/";
+          std::string qr = "Or pair from a phone: scan this, and enter the address and code on the "
+                           "page it opens.\nhttp://" + host + "/";
           lv_label_set_text(id(lbl_pair_qr), qr.c_str());
-          // What the web page's Pairing line says: the screen's message, or
-          // where things stand when there isn't one.
-          std::string status = id(pair_msg);
-          if (status.empty())
-            status = id(on_basil) ? "Paired with " + id(paired_server).state : std::string("Not paired");
-          if (id(pair_status).state != status) id(pair_status).publish_state(status);
+          // The panel's web page says what this screen says.
+          basil_web::set_status(id(pair_msg), id(pair_msg_bad), id(pair_msg) == "Pairing...");
       - lvgl.qrcode.update:
           id: qr_pair
           text: !lambda |-
             std::string host = std::string(App.get_name().c_str()) + ".local";
             if (id(wifi_ip).has_state() && !id(wifi_ip).state.empty()) host = id(wifi_ip).state;
-            return "http://" + host + "/";
+            // The setup token signs the phone in, while the panel is unpaired.
+            return "http://" + host + "/?setup=" + basil_web::setup_token();
 
   # The Pair button, or the keyboard's OK key.
   - id: pair_run
@@ -907,7 +849,6 @@ script:
                         id(apply_config).execute(c.device_name, c.bulk_field, c.shopping_list_id,
                                                  c.config_version);
                         id(load_connection).execute();
-                        id(web_pair_code).publish_state("");
                         id(paint_pairing).execute();
                         id(paired_now).execute();
                 on_error:
@@ -1826,6 +1767,20 @@ script:
 # already in flight, so a slow Grocy slows the panel down instead of piling
 # requests up behind itself.
 interval:
+  # A Pair pressed on the phone page: into the pairing screen's fields, and
+  # the same pair_run as the panel's own Pair button. The page answers on the
+  # HTTP server's task, so it leaves the request here for ESPHome's loop.
+  - interval: 500ms
+    then:
+      - lambda: |-
+          std::string server, code;
+          if (!basil_web::take_pair(&server, &code)) return;
+          id(typed_server) = server;
+          id(typed_code) = code;
+          lv_textarea_set_text(id(ta_server), server.c_str());
+          lv_textarea_set_text(id(ta_code), code.c_str());
+          id(pair_run).execute();
+
   - interval: 15s
     then:
       - script.execute: paint_status
@@ -4916,7 +4871,7 @@ lvgl:
     # the server's QR code is no use here. Two ways in instead: type the
     # address and the code on LVGL's own keyboard (tap a field and it comes
     # up), or scan this panel's own QR code with a phone, which opens its
-    # web page (web_server: below) with the same two fields and a Pair button.
+    # web page (basil_web.h) with the same two fields and a Pair button.
     # Once, per server.
     # -------------------------------------------------------------------------
     - id: pair_page
