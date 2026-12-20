@@ -463,6 +463,13 @@ static const char *const SCREEN_CSS =
     ".scan{display:grid;grid-template-columns:minmax(0,1fr) 200px;gap:1rem;align-items:start}"
     ".scan>h2{grid-column:1/-1;margin:0}"
     "@media(max-width:34rem){.scan{grid-template-columns:minmax(0,1fr)}.scan .scr{width:220px;justify-self:center}}"
+    // Basil Server's admin page's health line (0.5.2): a dot and a word, the
+    // reasons under it.
+    ".health{display:flex;align-items:center;gap:.5rem;font-weight:600;margin:0 0 .75rem}"
+    ".health::before{content:'';flex:none;width:.75rem;height:.75rem;border-radius:50%;background:currentColor}"
+    ".health.ok{color:#A5D6A7}.health.warn{color:#FFCC80}.health.bad{color:#EF9A9A}"
+    ".notes{margin:-.25rem 0 .75rem;padding-left:1.1rem;color:#D3D3D3;font-size:14px}"
+    ".notes li+li{margin-top:.25rem}.notes.warn{color:#FFCC80}"
     ".scr{position:relative;width:100%;aspect-ratio:800/1280;container-type:inline-size;overflow:hidden;"
     "border-radius:6px;background:#5D3A50;outline:4px solid #111;--u:calc(100cqw / 800)}"
     ".scr div,.scr img{position:absolute;box-sizing:border-box;margin:0}"
@@ -579,11 +586,29 @@ function boot(s){
 }
 const PAGES={list:'the list',item:'an item',keypad:'the keypad',settings:'Settings',pair:'pairing',boot:'starting up'};
 function ago(n){if(n<0)return 'not yet';if(n<90)return n+' s ago';if(n<5400)return Math.round(n/60)+' min ago';return Math.round(n/3600)+' h ago';}
+// The overall health line, as Basil Server's renderHealth(): red before amber
+// before green, and the reasons under it.
+function health(s){
+  const bad=[],warn=[];
+  if(!s.paired&&!s.server)bad.push('Not paired with Basil Server. Pair it from the Basil Server card or on the panel.');
+  if(s.auth_fail>0)bad.push('Basil Server refused this panel\u2019s key. It unpairs if that happens twice.');
+  else if(s.server&&s.tried&&!s.ok&&!s.busy)bad.push(s.result||'The last sync failed.');
+  if(s.starting||(s.server&&s.sync_age<0))warn.push('Starting up: the first sync hasn\u2019t finished yet.');
+  else if(s.ok){
+    if(s.sync_age>s.resync_h*3600+1800)warn.push('The product list was last read '+ago(s.sync_age)+'.');
+    else if(s.refresh_age>3*s.refresh_every+60)warn.push('The counts were last read '+ago(s.refresh_age)+'.');
+  }
+  const level=bad.length?'bad':warn.length?'warn':'ok';
+  const notes=bad.concat(warn);
+  return `<p id=health class='health ${level}'>${level=='bad'?'Needs attention':level=='warn'?'Running, with a warning':'Healthy'}</p>`+
+    (notes.length?`<ul class='notes${level=='warn'?' warn':''}'>${notes.map(n=>'<li>'+esc(n)+'</li>').join('')}</ul>`:'');
+}
 function draw(s){
   let h=({list,item,keypad,settings,pair,boot}[s.page]||boot)(s);
   if(s.toast)h+=btn(24,1280-16-104,752,104,s.toast.t,s.toast.bg,s.toast.ink,36,20);
   if(!s.awake)h+=box(0,0,800,1280,'','','dark')+box(0,0,800,1280,'','asleep','z');
   document.getElementById('scr').innerHTML=h;
+  document.getElementById('hl').innerHTML=health(s);
   const st=document.getElementById('st');
   st.innerHTML=`<dt>Screen</dt><dd>${s.awake?'Awake'+(s.bright<100?' \u00b7 '+s.bright+'%':''):'Asleep'}</dd>`+
     `<dt>Showing</dt><dd>${PAGES[s.page]||s.page}</dd>`+
@@ -846,7 +871,8 @@ class Handler : public AsyncWebHandler {
     // Capture's Status card: the status beside a redrawn copy of the screen,
     // which goes underneath on a phone. Filled in by SCREEN_JS from /state.
     // The one card that doesn't fold.
-    body += "<div class='card scan'><h2>Status</h2><dl id=st><dt>Screen</dt><dd>Reading...</dd></dl>"
+    body += "<div class='card scan'><h2>Status</h2><div><div id=hl></div><dl id=st><dt>Screen</dt><dd>Reading..."
+            "</dd></dl></div>"
             "<div class=scr id=scr></div></div>";
     body += "<script>";
     body += SCREEN_JS;

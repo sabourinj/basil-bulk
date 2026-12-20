@@ -231,7 +231,11 @@ server, whether the screen is awake, which page is up, the item count, the
 last sync and its result, beside a copy of the glass redrawn from what each
 label on it says (the list with its counts, low dots, status line and toast,
 an open item, the keypad, Settings or pairing, dimmed while it sleeps). The
-page asks `/state` for it every two seconds, and the panel only builds that
+Status card opens with Basil Server's health line: a green *Healthy*, an
+amber *Running, with a warning* (still starting up, or the counts or the
+product list not read for well past their interval), or a red *Needs
+attention* (not paired, the key refused, or the last sync failed), with the
+reasons under it. The page asks `/state` for it every two seconds, and the panel only builds that
 while someone is looking. It is read-only: taps on the copy do nothing.
 
 **Unpair and re-pair from the page**, as on Capture's: the Basil Server card

@@ -1847,6 +1847,18 @@ interval:
           doc["ok"] = id(grocy_ok);
           doc["result"] = id(grocy_ok) ? std::string() : id(empty_msg);
           doc["busy"] = id(busy);
+          // For the page's health line: the facts behind green, amber, red.
+          doc["starting"] = id(starting_up);
+          doc["auth_fail"] = id(auth_failures);
+          doc["tried"] = id(last_try_ms) > 0;
+          doc["refresh_age"] = id(last_refresh_ms) == 0 ? (int32_t) -1
+                               : (int32_t) ((millis() - id(last_refresh_ms)) / 1000);
+          {
+            static const int refresh_secs[] = {30, 60, 120, 300, 900};
+            int r = id(refresh_idx);
+            doc["refresh_every"] = refresh_secs[r < 0 ? 0 : r > 4 ? 4 : r];
+          }
+          doc["resync_h"] = ${resync_hours};
           doc["wifi"] = id(wifi_rssi).has_state() ? basil_bulk::wifi_bars(id(wifi_rssi).state) : -1;
           doc["batt"] = std::isnan(id(batt_pct).state) ? -1 : (int) id(batt_pct).state;
           doc["charging"] = id(batt_charging).state;
