@@ -37,16 +37,18 @@ def as_num(value: Any, default: float) -> float:
 
 
 def is_ticked(value: Any) -> bool:
-    """Is a checkbox userfield ticked?
+    """Is a checkbox userfield ticked, or Basil Server's `bulk` column set?
 
     Grocy stores "1" for a ticked checkbox and leaves the value null when the
     box has never been touched. A field written through the API by hand can
-    hold any of the other spellings.
+    hold any of the other spellings. Basil Server's column is a number, 0 or 1.
     """
     if value is None:
         return False
     if isinstance(value, bool):
         return value
+    if isinstance(value, (int, float)):
+        return value != 0
     return str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
@@ -75,8 +77,14 @@ def unit_for(amount: float | None, name: str, plural: str) -> str:
     return plural or name
 
 
-def bulk_products(products: Iterable[dict], field: str, max_items: int) -> tuple[list[dict], bool]:
+def bulk_products(products: Iterable[dict], field: str | None,
+                  max_items: int) -> tuple[list[dict], bool]:
     """The products the panel would show, in the order it would show them.
+
+    `field` says where the flag is. A field name reads that product userfield
+    (Grocy, or a Basil Server older than the `bulk` column). None or "" reads
+    the product's own `bulk` column, as a panel paired with a Basil Server
+    that sends no `bulk_field` setting does.
 
     Returns the kept products and whether Grocy had more of them than the panel
     has room for. `products` is expected in the order Grocy returned it - the
@@ -87,8 +95,11 @@ def bulk_products(products: Iterable[dict], field: str, max_items: int) -> tuple
     for product in products:
         if as_num(product.get("active"), 1) == 0:
             continue
-        userfields = product.get("userfields") or {}
-        if not is_ticked(userfields.get(field)):
+        if field:
+            flag = (product.get("userfields") or {}).get(field)
+        else:
+            flag = product.get("bulk")
+        if not is_ticked(flag):
             continue
         product_id = int(as_num(product.get("id"), 0))
         name = str(product.get("name") or "")

@@ -38,8 +38,12 @@ the Grocy web UI, in Basil Capture, and in the Basil phone app.
 
 ## How it knows what to show
 
-A product appears on the panel when its **`bulk` checkbox userfield is ticked**
-in Grocy. That is the entire flag:
+Paired with Basil Server, a product appears on the panel when its **Bulk** box
+is ticked: a column of Basil Server's own (`products.bulk`), so there is nothing
+to set up. Importing from Grocy fills it from the old `bulk` userfield.
+
+Against a Grocy server, it is the **`bulk` checkbox userfield**, ticked in
+Grocy. That is the entire flag:
 
 ```bash
 python3 tools/setup_userfield.py      # creates the field, once
@@ -227,10 +231,13 @@ panel's own, `hmi/basil_web.h`, on the HTTP server `captive_portal` already
 runs.
 
 The server answers with the panel's **own API key**, kept in the panel's flash
-and never published over the ESPHome API, and with its settings: which product
-custom field marks a bulk item (`bulk` unless you change it), and which
-shopping list the cart button adds to. Both are set on the panel's row in the
-Devices card, and reach the panel within a minute. Removing the panel there
+and never published over the ESPHome API, and with its settings: which
+shopping list the cart button adds to, set on the panel's row in the Devices
+card, and reaching the panel within a minute. Which products count as bulk is
+each product's own Bulk box on the server, not a panel setting. (A Basil Server
+from before that column still sends a `bulk_field` setting naming a product
+custom field, and the panel reads that field instead. After a reboot the panel
+always asks its server again, so it follows a server update on its own.) Removing the panel there
 revokes its key, and the panel goes back to the pairing screen.
 **Settings → Unpair** forgets the key on the panel itself (the address stays,
 so pairing again is only the code); remove it on the server too.
@@ -309,11 +316,12 @@ python3 tools/bulk_preview.py
 It walks Grocy exactly the way the panel does — the same paged scan, the same
 userfield test, the same per-product stock lookup — and prints the list it ends
 up with, plus the largest response it had to read. It only ever reads; nothing
-in `tools/` consumes or corrects stock.
+in `tools/` consumes or corrects stock. Against Basil Server, add `--column`
+to read each product's Bulk box rather than a userfield, as a paired panel does.
 
 ```
 Grocy: http://grocy.local/api
-Flag:  products.bulk
+Flag:  userfield bulk
 
 ITEM                 LEFT  UNIT
 -----------------------------------

@@ -30,7 +30,10 @@ struct Config {
   std::string api_key;      // only in the pairing answer
   std::string kind;         // "bulk"; an older server says "capture"
   std::string device_name;
-  std::string bulk_field = "bulk";
+  // The product userfield that marks a bulk item, from an older Basil Server.
+  // Empty means the product's own `bulk` column: a server that has the column
+  // sends no bulk_field at all.
+  std::string bulk_field;
   int shopping_list_id = 1;
   int config_version = 0;
 };
@@ -73,8 +76,14 @@ inline bool parse_config(const std::string &body, Config *out) {
   out->device_name = jstr(device["name"]);
   out->config_version = (int) jnum(doc["config_version"], 0);
   JsonVariantConst settings = doc["settings"];
-  std::string field = jstr(settings["bulk_field"]);
-  if (!field.empty()) out->bulk_field = field;
+  // Absent: the server has the `bulk` column. Present but blank: an older
+  // server's default, which was always the "bulk" userfield.
+  if (settings["bulk_field"].isNull()) {
+    out->bulk_field.clear();
+  } else {
+    std::string field = jstr(settings["bulk_field"]);
+    out->bulk_field = field.empty() ? std::string("bulk") : field;
+  }
   int list = (int) jnum(settings["shopping_list_id"], 0);
   if (list > 0) out->shopping_list_id = list;
   return true;

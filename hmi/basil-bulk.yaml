@@ -37,9 +37,12 @@
 # the layout is drawn at. A second panel only needs its own hardware profile.
 #
 # --- What counts as a bulk item ----------------------------------------------
-# A product shows up here when its `${grocy_bulk_field}` userfield is ticked in
-# Grocy (Manage master data -> Products -> the product -> the checkbox). That
-# is the whole flag. tools/setup_userfield.py creates the field for you.
+# Paired with Basil Server, a product shows up here when its Bulk box is ticked:
+# a column of Basil Server's own, `bulk` on every product. Against Grocy, it is
+# the `${grocy_bulk_field}` userfield instead (Manage master data -> Products ->
+# the product -> the checkbox); tools/setup_userfield.py creates the field for
+# you. A Basil Server too old to have the column still names a userfield in the
+# panel's settings, and the panel reads that.
 #
 # --- Where the "48" comes from ------------------------------------------------
 # Nowhere in here. Grocy already knows a case holds 48: either the case barcode
@@ -569,8 +572,10 @@ globals:
     type: std::string
     restore_value: no
     initial_value: '"Basil Server"'
-  # The product custom field that marks a bulk item, and the shopping list the
-  # cart button adds to: Basil Server's device settings, or the stub's.
+  # The product userfield that marks a bulk item, and the shopping list the
+  # cart button adds to: Basil Server's device settings, or the stub's. An
+  # empty field means the product's own `bulk` column (a Basil Server that
+  # has it sends no field).
   - id: bulk_field
     type: std::string
     restore_value: no
@@ -581,9 +586,12 @@ globals:
     initial_value: "1"
   # The config_version the settings above came with. The heartbeat answers
   # with the server's, and a different one means an admin changed something.
+  # Not kept across a reboot, so the first heartbeat after one always
+  # refetches: a panel updated to this firmware hears from its server whether
+  # to read the `bulk` column or a userfield, whatever it had saved before.
   - id: config_version
     type: int
-    restore_value: yes
+    restore_value: no
     initial_value: "0"
   # Heartbeats in a row the server refused this panel's key. Two (a minute
   # apart, so a server restart can't do it) and the panel unpairs.
@@ -660,7 +668,7 @@ text:
     mode: text
     optimistic: true
     restore_value: true
-    initial_value: "bulk"
+    initial_value: ""
     max_length: 40
 
 text_sensor:
@@ -707,7 +715,7 @@ script:
             id(api_key) = id(paired_key).state;
             id(on_basil) = true;
             id(server_word) = "Basil Server";
-            id(bulk_field) = id(paired_field).state.empty() ? std::string("bulk") : id(paired_field).state;
+            id(bulk_field) = id(paired_field).state;  // empty: the `bulk` column
           } else {
             id(api_root).clear();
             id(api_key).clear();
@@ -868,7 +876,8 @@ script:
       - script.execute: full_sync
 
   # Settings from the server: on pairing, and when the heartbeat says they
-  # changed. A different bulk field is a different list, so it resyncs.
+  # changed. A different bulk field (or the column instead of a field) is a
+  # different list, so it resyncs.
   - id: apply_config
     parameters:
       name_: string
@@ -885,7 +894,8 @@ script:
             id(paired_field).make_call().set_value(field_).perform();
           if (id(paired_name).state != name_)
             id(paired_name).make_call().set_value(name_).perform();
-          ESP_LOGI("bulk", "Settings %d: field '%s', shopping list %d", version_, field_.c_str(), id(list_id));
+          ESP_LOGI("bulk", "Settings %d: %s, shopping list %d", version_,
+                   field_.empty() ? "the bulk column" : ("field '" + field_ + "'").c_str(), id(list_id));
           id(paint_server_info).execute();
           if (resync) id(full_sync).execute();
 
@@ -1487,7 +1497,9 @@ script:
                                          : "\nShowing the last counts read";
             ink = ${color_error};
           } else if (id(item_count) == 0) {
-            msg = "Nothing tagged '" + id(bulk_field) + "' yet\n"
+            msg = id(bulk_field).empty()
+                ? "Nothing marked Bulk yet\nTick Bulk on a product in " + id(server_word)
+                : "Nothing tagged '" + id(bulk_field) + "' yet\n"
                   "Tick that field on a product in " + id(server_word);
           } else {
             snprintf(work, sizeof(work), "%d item%s", id(item_count),

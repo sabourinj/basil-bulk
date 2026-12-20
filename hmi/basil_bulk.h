@@ -67,12 +67,14 @@ inline std::string jstr(JsonVariantConst v) {
   return std::string(s);
 }
 
-/// Is a checkbox userfield ticked? Grocy stores "1" for a ticked checkbox and
-/// leaves the value null when it has never been touched, but a field edited
-/// through the API by hand can end up holding any of these.
+/// Is a checkbox userfield ticked, or Basil Server's `bulk` column set? Grocy
+/// stores "1" for a ticked checkbox and leaves the value null when it has
+/// never been touched, but a field edited through the API by hand can end up
+/// holding any of these. Basil Server's column arrives as a number, 0 or 1.
 inline bool is_ticked(JsonVariantConst v) {
   if (v.isNull()) return false;
   if (v.is<bool>()) return v.as<bool>();
+  if (v.is<float>()) return v.as<float>() != 0.0f;
   std::string s = jstr(v);
   if (s.empty()) return false;
   for (auto &c : s) c = (char) tolower((unsigned char) c);
@@ -130,6 +132,11 @@ inline std::string grocy_error(const std::string &body, const char *fallback) {
 /// `count` is both the number of items already collected and where the next
 /// one goes; it is advanced in place. `truncated` is set, never cleared, when
 /// Grocy has more ticked products than `max_items` slots.
+///
+/// `bulk_field` says where the flag is. A field name reads that product
+/// userfield (Grocy, or a Basil Server older than the `bulk` column). Empty or
+/// null reads the product's own `bulk` column, which a Basil Server that no
+/// longer sends a `bulk_field` setting has on every product.
 inline int parse_products(const std::string &body, int max_items,
                           size_t json_capacity, const char *bulk_field,
                           int *count, int *ids, std::string *names,
@@ -140,6 +147,7 @@ inline int parse_products(const std::string &body, int max_items,
   JsonArrayConst arr = doc.as<JsonArrayConst>();
   if (arr.isNull()) return -1;
 
+  bool use_column = bulk_field == nullptr || bulk_field[0] == '\0';
   int seen = 0;
   for (JsonObjectConst p : arr) {
     seen++;
@@ -147,7 +155,7 @@ inline int parse_products(const std::string &body, int max_items,
     // `active` is 1 for a normal product. A product retired in Grocy should
     // not sit on the shelf display waiting to be consumed.
     if (jnum(p["active"], 1.0f) == 0.0f) continue;
-    if (!is_ticked(p["userfields"][bulk_field])) continue;
+    if (!is_ticked(use_column ? p["bulk"] : p["userfields"][bulk_field])) continue;
 
     if (*count >= max_items) {
       *truncated = true;

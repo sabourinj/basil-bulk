@@ -57,6 +57,13 @@ class TestIsTicked(unittest.TestCase):
         for value in ("false", "no", "off", False, "maybe"):
             self.assertFalse(is_ticked(value), value)
 
+    def test_basil_server_column_numbers(self):
+        # products.bulk on Basil Server is an integer column, 0 or 1.
+        self.assertTrue(is_ticked(1))
+        self.assertTrue(is_ticked(1.0))
+        self.assertFalse(is_ticked(0))
+        self.assertFalse(is_ticked(0.0))
+
 
 class TestFmtAmount(unittest.TestCase):
     def test_whole_numbers_lose_their_decimals(self):
@@ -134,6 +141,24 @@ class TestBulkProducts(unittest.TestCase):
         rows = [product(id="1", name="Thing", userfields={"costco": "1", "bulk": None})]
         self.assertEqual(len(bulk_products(rows, "costco", 32)[0]), 1)
         self.assertEqual(len(bulk_products(rows, "bulk", 32)[0]), 0)
+
+
+    def test_the_bulk_column(self):
+        # Basil Server's own column, read when the field is empty or None.
+        rows = [product(id="1", name="AA battery", bulk=1, userfields={}),
+                product(id="2", name="Oat milk", bulk=0, userfields={"bulk": "1"}),
+                product(id="3", name="Dish tabs", userfields={"bulk": "1"})]
+        for field in (None, ""):
+            kept, _ = bulk_products(rows, field, 32)
+            self.assertEqual([p["name"] for p in kept], ["AA battery"])
+
+    def test_a_field_ignores_the_column(self):
+        rows = [product(id="1", name="Thing", bulk=1, userfields={"bulk": None})]
+        self.assertEqual(bulk_products(rows, "bulk", 32)[0], [])
+
+    def test_column_mode_still_skips_inactive(self):
+        rows = [product(id="1", name="Old", bulk=1, active="0")]
+        self.assertEqual(bulk_products(rows, None, 32)[0], [])
 
 
 class TestIsLow(unittest.TestCase):

@@ -33,7 +33,7 @@ LIST_ROWS = 32
 PRODUCT_BUFFER = 65536
 
 
-def scan_products(grocy: Grocy, page_size: int, max_items: int, field: str,
+def scan_products(grocy: Grocy, page_size: int, max_items: int, field: str | None,
                   verbose: bool) -> tuple[list[dict], bool, int]:
     """Phase one, as the panel runs it: page until a short page comes back."""
     collected: list[dict] = []
@@ -72,6 +72,9 @@ def main() -> int:
     parser.add_argument("--key", help="Grocy API key")
     parser.add_argument("--field", default=DEFAULT_FIELD,
                         help=f"the bulk userfield (default: {DEFAULT_FIELD})")
+    parser.add_argument("--column", action="store_true",
+                        help="read Basil Server's own products.bulk column instead "
+                             "of a userfield, as a panel paired with it does")
     parser.add_argument("--page-size", type=int, default=DEFAULT_PAGE_SIZE,
                         help=f"products per request (default: {DEFAULT_PAGE_SIZE})")
     parser.add_argument("--max-items", type=int, default=DEFAULT_MAX_ITEMS,
@@ -83,13 +86,18 @@ def main() -> int:
     url, key = resolve(args.url, args.key)
     grocy = Grocy(url, key)
     print(f"Grocy: {url}")
-    print(f"Flag:  products.{args.field}\n")
+    field = None if args.column else args.field
+    print(f"Flag:  {'products.bulk (column)' if field is None else 'userfield ' + field}\n")
 
     products, truncated, biggest_page = scan_products(
-        grocy, args.page_size, args.max_items, args.field, args.verbose)
+        grocy, args.page_size, args.max_items, field, args.verbose)
 
     if not products:
-        print(f"No products have '{args.field}' ticked.")
+        if field is None:
+            print("No products are marked Bulk.")
+            print("The panel would show the same emptiness, with a nudge to tick one.")
+            return 0
+        print(f"No products have '{field}' ticked.")
         print("The panel would show the same emptiness, with a nudge to tick one.")
         print("If you have not made the field yet: python3 tools/setup_userfield.py")
         return 0
