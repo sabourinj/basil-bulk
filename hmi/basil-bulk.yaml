@@ -737,6 +737,7 @@ script:
             basil_web::set_state(basil_web::PAIRED, id(paired_server).state);
           else
             basil_web::set_state(basil_web::UNPAIRED, "");
+          basil_web::set_device_name(id(on_basil) ? id(paired_name).state : std::string());
       - script.execute: paint_server_info
 
   # The pairing screen, its address filled in from what was last paired with
@@ -903,6 +904,7 @@ script:
             id(paired_name).make_call().set_value(name_).perform();
           ESP_LOGI("bulk", "Settings %d: %s, shopping list %d", version_,
                    field_.empty() ? "the bulk column" : ("field '" + field_ + "'").c_str(), id(list_id));
+          basil_web::set_device_name(name_);
           id(paint_server_info).execute();
           if (resync) id(full_sync).execute();
 
@@ -1792,6 +1794,11 @@ interval:
   - interval: 500ms
     then:
       - lambda: |-
+          // Unpair pressed on the phone page: what Settings -> Unpair does.
+          if (basil_web::take_unpair() && id(on_basil)) {
+            id(unpair).execute();
+            return;
+          }
           std::string server, code;
           if (!basil_web::take_pair(&server, &code)) return;
           id(typed_server) = server;

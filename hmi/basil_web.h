@@ -88,6 +88,8 @@ struct State {
   bool busy = false;
   bool pair_pending = false;
   std::string pair_server, pair_code;
+  bool unpair_pending = false;
+  std::string device_name;  // what Basil Server calls this panel
   std::array<Session, MAX_SESSIONS> sessions;
   // The screen as /state serves it, built on ESPHome's loop, and when the
   // page last asked for it: the loop only builds one while it's being read.
@@ -174,6 +176,23 @@ inline void set_status(const std::string &msg, bool bad, bool busy) {
   s.status = msg;
   s.status_bad = bad;
   s.busy = busy;
+}
+
+/// The name Basil Server gave this panel, for the Basil Server card.
+inline void set_device_name(const std::string &name) {
+  State &s = state();
+  std::lock_guard<std::mutex> g(s.lock);
+  s.device_name = name;
+}
+
+/// Whether Unpair was pressed on the page since the last call: the YAML runs
+/// the same unpair script as Settings -> Unpair on the panel.
+inline bool take_unpair() {
+  State &s = state();
+  std::lock_guard<std::mutex> g(s.lock);
+  bool pending = s.unpair_pending;
+  s.unpair_pending = false;
+  return pending;
 }
 
 /// A Pair pressed on the page since the last call, if any: the YAML fills the
@@ -403,7 +422,38 @@ static const char *const STYLE =
     "form.signin input{font:inherit;padding:.6rem;border-radius:8px;border:0;flex:1 1 12rem;min-width:0}"
     "form.signin .hint{flex-basis:100%;margin:.25rem 0 0}"
     "input[type=password],form.pair input{font:inherit;padding:.6rem;border-radius:8px;border:0;"
-    "flex:1 1 12rem;min-width:0}";
+    "flex:1 1 12rem;min-width:0}"
+    // Collapsible cards, as on Capture's page and Basil Server's admin page
+    "details summary{cursor:pointer;margin:.5rem 0}"
+    "details.fold>summary{display:flex;align-items:center;gap:.6rem;list-style:none;cursor:pointer;"
+    "margin:-1rem -1.25rem;padding:1rem 1.25rem;border-radius:12px;user-select:none}"
+    "details.fold>summary::-webkit-details-marker{display:none}"
+    "details.fold>summary h2{margin:0}"
+    "details.fold>summary .sum{color:#D3D3D3;font-size:14px;flex:1;text-align:right;white-space:nowrap;"
+    "overflow:hidden;text-overflow:ellipsis}"
+    "details.fold>summary::after{content:'';flex:none;width:.5rem;height:.5rem;margin:0 .2rem 0 .1rem;"
+    "border-right:2px solid #D3D3D3;border-bottom:2px solid #D3D3D3;transform:translateY(-25%) rotate(45deg);"
+    "transition:transform .15s}"
+    "details.fold[open]>summary::after{transform:translateY(25%) rotate(-135deg)}"
+    "details.fold[open]>summary{margin-bottom:.75rem}"
+    "details.fold>summary:hover h2{color:#fff}";
+
+// Folded cards, remembered per browser, as Capture's page does.
+static const char *const FOLD_JS =
+    "<script>(function(){var K='basil-bulk-folds',s={};"
+    "try{s=JSON.parse(localStorage.getItem(K))||{}}catch(e){}"
+    "document.querySelectorAll('details.fold').forEach(function(d){"
+    "if(d.dataset.fold in s)d.open=s[d.dataset.fold];"
+    "d.addEventListener('toggle',function(){s[d.dataset.fold]=d.open;"
+    "try{localStorage.setItem(K,JSON.stringify(s))}catch(e){}})})})()</script>";
+
+/// A card that folds to its heading, as Capture's fold(): `key` is what the
+/// browser remembers it by, `open` how it starts before anything is.
+inline std::string fold(const char *key, const char *title, const std::string &summary, const std::string &body,
+                        bool open = false) {
+  return std::string("<details class='card fold' data-fold=") + key + (open ? " open" : "") + "><summary><h2>" +
+         title + "</h2><span class=sum>" + summary + "</span></summary>" + body + "</details>";
+}
 
 // The panel's screen, redrawn from /state every two seconds, as Basil
 // Capture's page redraws the Indicator: what every label on the glass says,
@@ -566,7 +616,9 @@ inline std::string page(const std::string &body, bool refresh = false) {
   out += "</style></head><body><main><h1 aria-label='Basil Bulk'><span>Basil</span>"
          "<img src='/logo.png' class=logo alt=''><span class=module>Bulk</span></h1>";
   out += body;
-  out += "</main><footer class=credit>";
+  out += "</main>";
+  out += FOLD_JS;
+  out += "<footer class=credit>";
   out += CREDIT;
   out += "</footer></body></html>";
   return out;
@@ -591,8 +643,8 @@ class Handler : public AsyncWebHandler {
   bool canHandle(AsyncWebServerRequest *request) const override {
     std::array<char, AsyncWebServerRequest::URL_BUF_SIZE> buf;
     std::string url = request->url_to(buf).str();
-    return url == "/" || url == "/login" || url == "/pair" || url == "/logout" || url == "/logo.png" ||
-           url == "/state";
+    return url == "/" || url == "/login" || url == "/pair" || url == "/unpair" || url == "/logout" ||
+           url == "/logo.png" || url == "/state";
   }
 
   void handleRequest(AsyncWebServerRequest *request) override {
@@ -616,11 +668,15 @@ class Handler : public AsyncWebHandler {
     std::string sid = cookie_(request);
     if (url == "/" && !post) {
       if (request->hasArg("setup")) return this->setup_(request, request->arg("setup"));
+      if (request->hasArg("unpaired"))
+        return this->show_(request, sid, "Unpaired. Remove it on Basil Server's admin page too, which revokes its key.",
+                           false);
       return this->show_(request, sid, "", false);
     }
     if (url == "/state" && !post) return this->screen_(request, sid);
     if (url == "/login" && post) return this->login_(request);
     if (url == "/pair" && post) return this->pair_(request, sid);
+    if (url == "/unpair" && post) return this->unpair_(request, sid);
     if (url == "/logout" && post) {
       this->end_(sid);
       return request->redirect("/");
@@ -706,10 +762,12 @@ class Handler : public AsyncWebHandler {
   /// 200 with the cookie, then on to the page. Not a 302 with the cookie:
   /// this server only sends a fixed set of status codes, and a meta refresh
   /// also takes the token out of the address bar.
-  static void sign_in_(AsyncWebServerRequest *request, const std::string &name, const std::string &username) {
+  static void sign_in_(AsyncWebServerRequest *request, const std::string &name, const std::string &username,
+                       const char *then = "/") {
     std::string sid = start_(name, username);
     std::string cookie = std::string(COOKIE) + "=" + sid + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200";
-    std::string body = "<!doctype html><meta http-equiv=refresh content='0;url=/'><a href='/'>Continue</a>";
+    std::string body = std::string("<!doctype html><meta http-equiv=refresh content='0;url=") + then + "'><a href='" +
+                       then + "'>Continue</a>";
     auto *res = request->beginResponse(200, "text/html; charset=utf-8", body);
     res->addHeader("Set-Cookie", cookie.c_str());
     res->addHeader("Cache-Control", "no-store");
@@ -741,7 +799,7 @@ class Handler : public AsyncWebHandler {
 
   void show_(AsyncWebServerRequest *request, const std::string &sid, const std::string &note, bool note_bad) {
     int mode;
-    std::string server, status, name, username;
+    std::string server, status, name, username, device;
     bool bad, busy, in;
     {
       State &s = state();
@@ -751,6 +809,7 @@ class Handler : public AsyncWebHandler {
       status = s.status;
       bad = s.status_bad;
       busy = s.busy;
+      device = s.device_name;
       Session *x = find_(s, sid);
       in = x != nullptr;
       if (in) {
@@ -784,49 +843,60 @@ class Handler : public AsyncWebHandler {
     // What pairing last said, as Capture shows an action's outcome.
     if (!status.empty()) body += card_note(status, bad);
 
-    // Capture's Screen card: the status beside a redrawn copy of the screen,
+    // Capture's Status card: the status beside a redrawn copy of the screen,
     // which goes underneath on a phone. Filled in by SCREEN_JS from /state.
-    body += "<div class='card scan'><h2>Screen</h2><dl id=st><dt>Screen</dt><dd>Reading...</dd></dl>"
+    // The one card that doesn't fold.
+    body += "<div class='card scan'><h2>Status</h2><dl id=st><dt>Screen</dt><dd>Reading...</dd></dl>"
             "<div class=scr id=scr></div></div>";
     body += "<script>";
     body += SCREEN_JS;
     body += "</script>";
 
-    // Capture's pairing_card(), without the folding.
-    body += "<div class=card><h2>Basil Server</h2>";
+    // Capture's pairing_card().
+    std::string form = "<form method=post action='/pair' class=pair>"
+                       "<input name=server placeholder='http://192.168.1.10:9283' aria-label='Basil Server address' "
+                       "inputmode=url spellcheck=false>"
+                       "<input name=code placeholder='Pairing code' aria-label='Pairing code' spellcheck=false "
+                       "autocomplete=off autocapitalize=characters>"
+                       "<button>Pair</button></form>";
     if (mode == PAIRED) {
-      body += "<dl style='margin-bottom:.75rem'><dt>Server</dt><dd>" + html(server) +
-              "</dd><dt>Status</dt><dd>Paired</dd></dl>"
-              "<p class=hint style='margin:0 0 .75rem'>To pair it again, with this server or another, add a "
-              "device on Basil Server's admin page and enter its address and code.</p>";
+      body += fold("server", "Basil Server", "Paired &middot; " + html(host_of(server)),
+                   "<dl><dt>Server</dt><dd>" + html(server) + "</dd><dt>Device</dt><dd>" +
+                       html(device.empty() ? std::string("?") : device) +
+                       "</dd></dl>"
+                       "<p class=hint style='margin:.75rem 0 1rem'>This panel's name and settings are changed on "
+                       "Basil Server's admin page, under Devices. It picks them up within a minute.</p>"
+                       "<details><summary class=hint>Pair with another server</summary>" +
+                       form +
+                       "</details><div class=row style='margin-top:.75rem'>"
+                       "<form method=post action='/unpair'><button class=secondary onclick=\"return "
+                       "confirm('Unpair this panel? It stops counting from Basil until it pairs again.')\">"
+                       "Unpair</button></form></div>");
     } else {
-      body += "<p class=hint style='margin-top:0'>On Basil Server's admin page, open Devices and tap Add a "
-              "device, then type the server's address and the code here.</p>";
+      // Open until you fold it: pairing is the first thing to do.
+      body += fold("server", "Basil Server", "Not paired",
+                   "<p class=hint style='margin-top:0'>On Basil Server's admin page, open Devices and tap Add a "
+                   "device, then type the server's address and the code here.</p>" +
+                       form,
+                   true);
     }
-    body += "<form method=post action='/pair' class=pair>"
-            "<input name=server placeholder='http://192.168.1.10:9283' aria-label='Basil Server address' "
-            "inputmode=url spellcheck=false value='" +
-            html(server) +
-            "'>"
-            "<input name=code placeholder='Pairing code' aria-label='Pairing code' spellcheck=false "
-            "autocomplete=off autocapitalize=characters>"
-            "<button>" +
-            std::string(mode == PAIRED ? "Pair again" : "Pair") + "</button></form></div>";
 
-    // Capture's Account card.
-    std::string who, how;
+    // Capture's Account card, last and folded.
+    std::string who, how, sum;
     if (name.empty()) {
       who = "This panel's setup link";
       how = "The QR code on its pairing screen";
+      sum = "Setup link";
     } else {
       who = html(name);
       if (!username.empty() && username != name) who += " <span class=hint>&middot; " + html(username) + "</span>";
       how = "Basil Server";
+      sum = html(name);
     }
-    body += "<div class=card><h2>Account</h2><dl><dt>Signed in as</dt><dd>" + who + "</dd><dt>With</dt><dd>" +
-            how +
-            "</dd></dl><form method=post action='/logout' class=row style='margin-top:.75rem'>"
-            "<button class=secondary>Sign out</button></form></div>";
+    body += fold("account", "Account", sum,
+                 "<dl><dt>Signed in as</dt><dd>" + who + "</dd><dt>With</dt><dd>" + how +
+                     "</dd></dl><form method=post action='/logout' class=row style='margin-top:.75rem'>"
+                     "<button class=secondary>Sign out</button></form>");
     send_page_(request, body, busy);
   }
 
@@ -854,6 +924,33 @@ class Handler : public AsyncWebHandler {
     auto *res = request->beginResponse(200, "application/json", json);
     res->addHeader("Cache-Control", "no-store");
     request->send(res);
+  }
+
+  /// Capture's Unpair: the panel forgets the server and its key and goes
+  /// back to its pairing screen, as Settings -> Unpair does. Everyone signed
+  /// in against that server is signed out, as on Capture, except whoever
+  /// pressed it: they stay in as the setup link would let them, so they can
+  /// pair it with the next server from here.
+  void unpair_(AsyncWebServerRequest *request, const std::string &sid) {
+    {
+      State &s = state();
+      std::lock_guard<std::mutex> g(s.lock);
+      if (find_(s, sid) == nullptr || s.mode != PAIRED) {
+        request->redirect("/");
+        return;
+      }
+      s.unpair_pending = true;
+    }
+    // ESPHome's loop picks it up within half a second; wait for it, so the
+    // page that follows already shows the panel unpaired.
+    for (int i = 0; i < 60; i++) {
+      vTaskDelay(pdMS_TO_TICKS(50));
+      State &s = state();
+      std::lock_guard<std::mutex> g(s.lock);
+      if (s.mode == UNPAIRED) break;
+    }
+    ESP_LOGI(TAG, "Unpaired from the web page");
+    sign_in_(request, "", "", "/?unpaired=1");
   }
 
   void login_(AsyncWebServerRequest *request) {

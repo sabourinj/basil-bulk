@@ -234,6 +234,14 @@ an open item, the keypad, Settings or pairing, dimmed while it sleeps). The
 page asks `/state` for it every two seconds, and the panel only builds that
 while someone is looking. It is read-only: taps on the copy do nothing.
 
+**Unpair and re-pair from the page**, as on Capture's: the Basil Server card
+(folded once paired) has **Pair with another server** and **Unpair**, which
+asks first and does what **Settings → Unpair** does on the panel: it forgets
+the server and its key and goes back to the pairing screen. Everyone signed in
+against that server is signed out, except whoever unpaired, who stays in to
+pair it with the next one. Every card but Status folds, and the browser
+remembers which ones you opened.
+
 The page wears Basil Capture's web admin's template: the same header (Basil,
 the leaf, *Bulk*), cards, sign-in card and credit line. There is no password
 of the panel's own to set or keep. The page is not
