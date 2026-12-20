@@ -389,6 +389,11 @@ using esphome::web_server_idf::AsyncWebServerRequest;
 
 // The credit line at the foot of every page, as in the Android app's About.
 static const char *const CREDIT = "Developed with \u2764\ufe0f in Massachusetts by Justin Sabourin";
+// And where Basil came from, under it, as on Capture's page and Basil
+// Server's admin page.
+static const char *const ORIGIN =
+    "Grew from Basil v1, my 2010 hobby project, and <a href='https://grocy.info' target=_blank "
+    "rel=noopener>grocy</a>, which revitalized it as this advanced version.";
 
 static const char *const STYLE =
     ":root{color-scheme:dark}"
@@ -416,6 +421,8 @@ static const char *const STYLE =
     ".msg{background:#A5D6A7;color:#422939}"
     ".err{background:#EF9A9A;color:#422939}"
     ".hint{color:#D3D3D3;font-size:14px;margin:-.5rem 0 1rem}"
+    // .hint tucks up under a form; under a details list it needs room instead.
+    "dl+.hint{margin-top:.75rem}"
     ".credit{max-width:40rem;margin:2rem auto 1rem;text-align:center;color:#D3D3D3;font-size:13px;opacity:.8}"
     "a{color:#fff}"
     "form.pair{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}"
@@ -645,6 +652,8 @@ inline std::string page(const std::string &body, bool refresh = false) {
   out += FOLD_JS;
   out += "<footer class=credit>";
   out += CREDIT;
+  out += "<br>";
+  out += ORIGIN;
   out += "</footer></body></html>";
   return out;
 }
