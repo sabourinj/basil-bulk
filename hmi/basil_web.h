@@ -21,14 +21,19 @@
 // header is basil_web_logo.h, served from flash at /logo.png.
 //
 // It is not ESPHome's web_server, which only knows a fixed username and
-// password. It is a handler on web_server_base, the HTTP server
-// captive_portal already brings in, on port 80.
+// password. It is an HTTP server of its own on port 8088, Basil Capture's web
+// admin port. Not the server captive_portal runs: that one stays on port 80,
+// where a phone joined to the setup access point looks for it, and a second
+// AsyncWebServer can't start beside it (both would take ESP-IDF httpd's
+// default control port). PageServer below starts one with its own control
+// port, and the hardware profile's CONFIG_LWIP_MAX_SOCKETS makes room for its
+// sockets, which ESPHome's own socket count doesn't know about.
 //
 // Threads. Requests are answered on the HTTP server's task, not ESPHome's
 // loop, so nothing here touches a YAML global or a widget. The YAML pushes
 // what the page shows (set_state, set_status) and pulls what the page asks for
 // (take_pair), all under one mutex. The login check is three HTTP calls,
-// possibly over TLS, and the server task's stack (4.5 kB) is too small for a
+// possibly over TLS, and an HTTP server task's stack is too small for a
 // TLS handshake, so it runs on a short-lived task of its own while the request
 // waits for it.
 // =============================================================================
@@ -426,6 +431,14 @@ class Handler : public AsyncWebHandler {
     std::array<char, AsyncWebServerRequest::URL_BUF_SIZE> buf;
     std::string url = request->url_to(buf).str();
     bool post = request->method() == HTTP_POST;
+    // Another site's page can't post here: a browser names the page a post
+    // comes from, and it must be this one. (ESPHome's own guard does this on
+    // its server; this server is ours.) The SameSite=Lax cookie is the other
+    // half: another site's post wouldn't carry it.
+    if (post && !same_origin_(request)) {
+      request->send(403, "text/plain", "Cross-site request refused");
+      return;
+    }
     if (url == "/logo.png") {
       // Straight from flash: no copy on the server task's small stack.
       auto *res = request->beginResponse(200, "image/png", LOGO_PNG, LOGO_PNG_LEN);
@@ -447,6 +460,15 @@ class Handler : public AsyncWebHandler {
   }
 
  protected:
+  static bool same_origin_(AsyncWebServerRequest *request) {
+    auto origin = request->get_header("Origin");
+    if (!origin.has_value() || origin.value().empty() || origin.value() == "null") return true;
+    auto host = request->get_header("Host");
+    if (!host.has_value()) return false;
+    const std::string &o = origin.value();
+    return o == "http://" + host.value() || o == "https://" + host.value();
+  }
+
   static std::string cookie_(AsyncWebServerRequest *request) {
     auto raw = request->get_header("Cookie");
     if (!raw.has_value()) return "";
@@ -667,17 +689,47 @@ class Handler : public AsyncWebHandler {
   }
 };
 
-/// Once, from on_boot: the page on web_server_base's server, started if
-/// captive_portal hasn't started it already.
-inline void begin() {
-  auto *base = esphome::web_server_base::global_web_server_base;
-  if (base == nullptr) {
-    ESP_LOGE(TAG, "No web server to put the pairing page on");
-    return;
+/// ESPHome's AsyncWebServer, started with a control port of its own, so it
+/// runs beside captive_portal's on port 80. Its request handling (and so the
+/// handler above) is ESPHome's; only the start is different.
+class PageServer : public esphome::web_server_idf::AsyncWebServer {
+ public:
+  explicit PageServer(uint16_t port) : AsyncWebServer(port) {}
+
+  bool start() {
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    // Room for a page built in a std::string and the handler's locals.
+    config.stack_size = 6144;
+    config.server_port = this->port_;
+    // httpd's default control port is 32768, and captive_portal's server
+    // takes it. Any other free port will do.
+    config.ctrl_port = 32769;
+    // One phone, maybe two tabs: three sockets, the oldest closed for a
+    // fourth. CONFIG_LWIP_MAX_SOCKETS in the hardware profile counts them.
+    config.max_open_sockets = 3;
+    config.lru_purge_enable = true;
+    config.uri_match_fn = [](const char *, const char *, size_t) { return true; };
+    config.close_fn = AsyncWebServer::safe_close_with_shutdown;
+    if (httpd_start(&this->server_, &config) != ESP_OK) return false;
+    const httpd_uri_t get = {.uri = "", .method = HTTP_GET, .handler = AsyncWebServer::request_handler,
+                             .user_ctx = this};
+    httpd_register_uri_handler(this->server_, &get);
+    const httpd_uri_t post = {.uri = "", .method = HTTP_POST, .handler = AsyncWebServer::request_post_handler,
+                              .user_ctx = this};
+    httpd_register_uri_handler(this->server_, &post);
+    return true;
   }
-  base->init();
-  base->add_handler(new Handler());
-  ESP_LOGI(TAG, "Pairing page on port %u", (unsigned) base->get_port());
+};
+
+/// Once, from on_boot, once the network is up: the page on its own server.
+inline void begin(uint16_t port) {
+  auto *server = new PageServer(port);
+  server->addHandler(new Handler());
+  if (server->start()) {
+    ESP_LOGI(TAG, "Pairing page on port %u", (unsigned) port);
+  } else {
+    ESP_LOGE(TAG, "Couldn't start the pairing page on port %u", (unsigned) port);
+  }
 }
 
 }  // namespace basil_web

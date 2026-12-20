@@ -122,6 +122,12 @@ substitutions:
   # Which Grocy shopping list the cart button adds to. 1 is the default list.
   grocy_list_id: "1"
 
+  # --- The phone pairing page ----------------------------------------------
+  # The port of the panel's own web page (basil_web.h), which the pairing
+  # screen's QR code opens. 8088, as Basil Capture's web admin. Not 80: that
+  # is captive_portal's, for the setup access point.
+  web_port: "8088"
+
   # --- Sync shape ------------------------------------------------------------
   # Products per request during the product sync. Every page has to fit in
   # ${product_buffer} bytes once Grocy has attached each row's userfields; 20
@@ -203,8 +209,8 @@ esphome:
     priority: -100
     then:
       - lvgl.page.show: boot_page
-      # The phone pairing page (basil_web.h), on the HTTP server.
-      - lambda: 'basil_web::begin();'
+      # The phone pairing page (basil_web.h), on its own port.
+      - lambda: 'basil_web::begin(${web_port});'
       - delay: 500ms
       # Which server, and with which key: the stub's Grocy, the paired Basil
       # Server out of flash, or neither yet.
@@ -261,12 +267,12 @@ wifi:
 
 captive_portal:
 
-# captive_portal brings in ESPHome's HTTP server (web_server_base, port 80),
-# and basil_web.h puts the panel's own pairing page on it: what a phone opens
-# from the pairing screen's QR code. Not ESPHome's web_server, which only
-# signs in with a fixed password: this page signs in as Basil Capture's does,
-# with a setup token in the QR code while unpaired and a Basil Server admin's
-# username and password once paired. See basil_web.h.
+# captive_portal serves the setup access point's page on port 80, only while
+# the panel can't join its Wi-Fi. The panel's own pairing page, what a phone
+# opens from the pairing screen's QR code, is basil_web.h's, on ${web_port}.
+# Not ESPHome's web_server, which only signs in with a fixed password: this
+# page signs in as Basil Capture's does, with a setup token in the QR code
+# while unpaired and a Basil Server admin's username and password once paired.
 
 ota:
   - platform: esphome
@@ -777,7 +783,7 @@ script:
           lv_obj_set_style_text_color(id(lbl_pair_msg),
               lv_color_hex(id(pair_msg_bad) ? ${color_error} : ${color_text_dim}), 0);
           std::string qr = "Or pair from a phone: scan this, and enter the address and code on the "
-                           "page it opens.\nhttp://" + host + "/";
+                           "page it opens.\nhttp://" + host + ":${web_port}/";
           lv_label_set_text(id(lbl_pair_qr), qr.c_str());
           // The panel's web page says what this screen says.
           basil_web::set_status(id(pair_msg), id(pair_msg_bad), id(pair_msg) == "Pairing...");
@@ -787,7 +793,7 @@ script:
             std::string host = std::string(App.get_name().c_str()) + ".local";
             if (id(wifi_ip).has_state() && !id(wifi_ip).state.empty()) host = id(wifi_ip).state;
             // The setup token signs the phone in, while the panel is unpaired.
-            return "http://" + host + "/?setup=" + basil_web::setup_token();
+            return "http://" + host + ":${web_port}/?setup=" + basil_web::setup_token();
 
   # The Pair button, or the keyboard's OK key.
   - id: pair_run

@@ -288,6 +288,13 @@ esp32:
       execute_from_psram: false
     sdkconfig_options:
       CONFIG_ESP32P4_CACHE_L2_CACHE_SIZE_512KB: "y"
+      # ESPHome sizes lwIP's socket pool from what its own components declare
+      # (14 for this config in ESPHome 2026.11), and the phone pairing page's
+      # server (basil_web.h) isn't one of them: it adds a listener, httpd's
+      # control socket and three clients. 14 + 5, and one to spare. Setting
+      # this turns ESPHome's own count off, so if a build warns that the
+      # config needs more sockets than this, raise it by that much plus 6.
+      CONFIG_LWIP_MAX_SOCKETS: "20"
 
 psram:
   speed: 200MHz

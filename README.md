@@ -210,7 +210,8 @@ stub to the server's address and the field starts filled in, so you only type
 the code.
 
 **From a phone.** While the keyboard is down, the pairing screen shows a QR
-code of the panel's own web page, on port 80: `http://<its IP>/`. It signs in
+code of the panel's own web page, on port 8088 as Capture's web admin:
+`http://<its IP>:8088/`. It signs in
 the way Basil Capture's web admin does:
 
 * **Unpaired**, the QR code carries a setup token the panel makes for itself,
@@ -218,7 +219,7 @@ the way Basil Capture's web admin does:
   code, and tap **Pair**. The fields fill in on the panel too, and the page
   says how pairing went. The token works only while the panel is unpaired:
   pairing forgets it, and **Settings → Unpair** makes a new one.
-* **Paired**, `http://<its IP>/` asks for a Basil Server username and
+* **Paired**, `http://<its IP>:8088/` asks for a Basil Server username and
   password. The panel checks them with the server it is paired with, lets in
   only that server's admins, and signs in for 12 hours. That is how to pair it
   again, with another server or after removing it, from a phone. A server the
@@ -229,8 +230,10 @@ The page wears Basil Capture's web admin's template: the same header (Basil,
 the leaf, *Bulk*), cards, sign-in card and credit line. There is no password
 of the panel's own to set or keep. The page is not
 ESPHome's `web_server` (which has only a fixed one) but a small page of the
-panel's own, `hmi/basil_web.h`, on the HTTP server `captive_portal` already
-runs.
+panel's own, `hmi/basil_web.h`, on a server of its own. Port 80 stays
+`captive_portal`'s, for the setup access point the panel opens when it can't
+join its Wi-Fi: that is where a phone joined to it looks. `web_port` in
+`basil-bulk.yaml` sets the page's port.
 
 The server answers with the panel's **own API key**, kept in the panel's flash
 and never published over the ESPHome API, and with its settings: which
