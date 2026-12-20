@@ -89,6 +89,10 @@ struct State {
   bool pair_pending = false;
   std::string pair_server, pair_code;
   std::array<Session, MAX_SESSIONS> sessions;
+  // The screen as /state serves it, built on ESPHome's loop, and when the
+  // page last asked for it: the loop only builds one while it's being read.
+  std::string screen;
+  uint32_t screen_polled_ms = 0;
 };
 
 inline State &state() {
@@ -182,6 +186,21 @@ inline bool take_pair(std::string *server, std::string *code) {
   *server = s.pair_server;
   *code = s.pair_code;
   return true;
+}
+
+/// Whether a signed-in page has asked for the screen in the last 15 s: the
+/// YAML builds the snapshot only then.
+inline bool screen_wanted() {
+  State &s = state();
+  std::lock_guard<std::mutex> g(s.lock);
+  return s.screen_polled_ms != 0 && esphome::millis() - s.screen_polled_ms < 15000;
+}
+
+/// The screen, as JSON, for /state.
+inline void set_screen(const std::string &json) {
+  State &s = state();
+  std::lock_guard<std::mutex> g(s.lock);
+  s.screen = json;
 }
 
 // --- The login check, on a task of its own ----------------------------------------
@@ -386,6 +405,153 @@ static const char *const STYLE =
     "input[type=password],form.pair input{font:inherit;padding:.6rem;border-radius:8px;border:0;"
     "flex:1 1 12rem;min-width:0}";
 
+// The panel's screen, redrawn from /state every two seconds, as Basil
+// Capture's page redraws the Indicator: what every label on the glass says,
+// drawn at the firmware's own sizes. One --u is one of the panel's pixels
+// (800 x 1280), so every number below is hardware-reterminal.yaml's.
+static const char *const SCREEN_CSS =
+    ".scan{display:grid;grid-template-columns:minmax(0,1fr) 200px;gap:1rem;align-items:start}"
+    ".scan>h2{grid-column:1/-1;margin:0}"
+    "@media(max-width:34rem){.scan{grid-template-columns:minmax(0,1fr)}.scan .scr{width:220px;justify-self:center}}"
+    ".scr{position:relative;width:100%;aspect-ratio:800/1280;container-type:inline-size;overflow:hidden;"
+    "border-radius:6px;background:#5D3A50;outline:4px solid #111;--u:calc(100cqw / 800)}"
+    ".scr div,.scr img{position:absolute;box-sizing:border-box;margin:0}"
+    ".scr .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
+    ".scr .w{white-space:normal;overflow:hidden}"
+    ".scr .f{display:flex;align-items:center}.scr .f>*{position:static}"
+    ".scr .c{display:flex;align-items:center;justify-content:center;text-align:center}"
+    ".scr .dark{inset:0;background:#000;opacity:.88;z-index:9}"
+    ".scr .z{inset:0;display:flex;align-items:center;justify-content:center;color:#D3D3D3;"
+    "font-size:calc(72*var(--u));z-index:10}";
+
+static const char *const SCREEN_JS = R"JS(
+const P={bg:'#5D3A50',dk:'#422939',ok:'#A5D6A7',err:'#EF9A9A',low:'#FFCC80',w:'#fff',dim:'#D3D3D3'};
+const u=n=>`calc(${n}*var(--u))`;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function box(x,y,w,h,st,inner,cls){
+  let s=`left:${typeof x=='string'?x:u(x)};top:${typeof y=='string'?y:u(y)};`;
+  if(w!=null)s+=`width:${typeof w=='string'?w:u(w)};`;
+  if(h!=null)s+=`height:${typeof h=='string'?h:u(h)};`;
+  return `<div class='${cls||''}' style="${s}${st||''}">${inner||''}</div>`;
+}
+const font=(px,bold,c,extra)=>`font-size:${u(px)};line-height:1.15;font-weight:${bold?700:400};color:${c||P.w};${extra||''}`;
+function banner(title,right){
+  let h=box(0,0,800,120,`background:${P.dk}`);
+  h+=box(36,0,null,120,'gap:'+u(23),
+    `<span style="font:700 ${u(98)}/1 Roboto,system-ui,sans-serif;color:#fff">Basil</span>`+
+    `<img src='/logo.png' alt='' style="width:${u(104)};height:${u(80)}">`,'f');
+  if(title)h+=box(500,0,264,120,font(36,0,P.dim,'justify-content:flex-end'),esc(title),'f t');
+  return h+(right||'');
+}
+function btn(x,y,w,h,label,bg,ink,px,r){
+  return box(x,y,w,h,`background:${bg};border-radius:${u(r??24)};`+font(px||48,1,ink),esc(label),'c');
+}
+function list(s){
+  const bars=s.wifi<0?0:s.wifi;let st='';
+  for(let i=0;i<4;i++)st+=box(i*10,27-[9,15,21,27][i],8,[9,15,21,27][i],`background:${bars>i?P.w:P.bg};border-radius:2px`);
+  const pct=s.batt<0?0:s.batt, bc=s.charging?P.ok:pct<=10?P.err:pct<=20?P.low:P.w;
+  st=box(800-292-120,46,120,36,'',
+    box(0,4,38,27,'',st)+
+    box(52,6,44,24,`border:${u(2)} solid ${P.dim};border-radius:${u(4)}`)+
+    (s.batt<0?'':box(56,10,36*pct/100,16,`background:${bc};border-radius:2px`))+
+    box(96,12,5,11,`background:${P.dim};border-radius:2px`));
+  let h=banner('',st+btn(800-156-96,12,96,96,'\u27f3','transparent',P.w,56,48)+btn(800-20-96,12,96,96,'\u2699','transparent',P.w,56,48));
+  if(s.sync>=0)h+=box(0,120,800,8,`background:${P.dk}`,box(0,0,8*s.sync,8,`background:${P.ok}`));
+  let rows='';
+  (s.rows||[]).forEach((r,i)=>{
+    const y=i*142;
+    let row=(r.low?box(20,56,20,20,`background:${P.low};border-radius:50%`):'')+
+      box(56,0,361,132,font(48),esc(r.n),'f t')+
+      box(460,0,160,132-36,font(64,1,P.w,'justify-content:flex-end'),esc(r.c),'f t')+
+      box(460,84,160,40,font(36,0,P.dim,'text-align:right'),esc(r.u),'t')+
+      btn(632,14,104,104,'\u2212',P.bg,P.w,64,52);
+    rows+=box(24,y,752,132,`background:${P.dk};border-radius:${u(20)}`,row);
+  });
+  h+=box(0,136,800,1022,'overflow:hidden',box(0,-(s.scroll||0),800,null,'',rows));
+  if(s.spinner)h+=box(352,470,96,96,`border:${u(10)} solid ${P.dk};border-top-color:#fff;border-radius:50%`);
+  h+=box(24,1176,752,null,font(32,0,s.msg_ink,'text-align:center'),esc(s.msg),'w');
+  return h;
+}
+function item(s){
+  const i=s.item;let h=banner('Item');
+  h+=box(40,136,720,80,font(64,1,P.w,'text-align:center'),esc(i.n),'t');
+  h+=box(40,224,720,228,'flex-direction:column;gap:'+u(16),
+    `<span style="${font(96,1)}">${esc(i.c)}</span><span style="${font(36,0,P.dim)}">${esc(i.u)}</span>`,'c');
+  h+=btn(46,486,340,120,'Take 1',P.dk,P.w)+btn(414,486,340,120,'Take 2',P.dk,P.w)+
+     btn(46,634,340,120,'Take 3',P.dk,P.w)+btn(414,634,340,120,'Take 4',P.dk,P.w)+
+     btn(46,782,708,120,'Take\u2026',P.dk,P.w)+box(46,930,708,2,`background:${P.dk}`)+
+     btn(46,960,340,120,'Set count',P.w,P.bg)+btn(414,960,340,120,'\u{1F6D2}',P.dk,P.w)+
+     btn(240,1120,320,120,'Done',P.w,P.bg);
+  return h;
+}
+function keypad(s){
+  const k=s.keypad;
+  let h=box(0,0,800,120,`background:${P.dk}`)+btn(20,12,96,96,'\u2190','transparent',P.w,56,48)+
+    box(136,0,600,120,font(36,0,P.w),esc(k.t),'f t');
+  h+=box(40,120,720,110,font(96,1,P.w,'text-align:center'),esc(k.e),'t');
+  h+=box(40,244,720,100,font(32,0,P.dim,'text-align:center'),esc(k.h),'w');
+  const keys=['1','2','3','4','5','6','7','8','9','\u232b','0',k.ok||'Set'];
+  keys.forEach((t,i)=>{const x=84+(i%3)*216,y=416+Math.floor(i/3)*156;
+    h+=btn(x,y,200,140,t,i==11?P.ok:P.dk,i==11?P.bg:P.w,i==11?48:64,20);});
+  return h;
+}
+function settings(s){
+  const t=s.settings;let y=150,h=banner('Settings');
+  const line=(txt,px,b,c,hh)=>{h+=box(80,y,640,hh,font(px,b,c),esc(txt),'w');y+=hh+16;};
+  line('How often to re-read the counts',36,0,P.dim,46);line(t.refresh,48,1,P.w,60);
+  h+=box(80,y,640,40,`background:${P.dk};border-radius:${u(20)}`);y+=80;
+  line('Screen backlight timeout',36,0,P.dim,46);line(t.sleep,48,1,P.w,60);
+  h+=box(80,y,640,40,`background:${P.dk};border-radius:${u(20)}`);y+=80;
+  h+=btn(80,y,640,110,'Resync products',P.dk,P.w,48);y+=140;
+  line(t.server,36,0,P.w,100);
+  if(t.unpair)h+=btn(80,y,640,110,t.unpair,P.dk,P.err,48);
+  h+=btn(240,1120,320,120,'Done',P.w,P.bg);
+  return h;
+}
+function pair(s){
+  const p=s.pair;let h=banner('Pair');
+  h+=box(40,140,720,200,font(36),esc(p.help),'w');
+  const field=(y,label,val)=>{h+=box(40,y,720,46,font(36,0,P.dim),esc(label),'t')+
+    box(40,y+56,720,76,`background:${P.dk};border:${u(2)} solid #6A4560;border-radius:${u(20)};padding:0 ${u(16)};`+font(36),esc(val),'f t');};
+  field(350,'Server address',p.server);field(492,'Pairing code',p.code);
+  h+=box(40,634,720,90,font(36,0,p.msg_ink),esc(p.msg),'w');
+  h+=btn(240,730,320,120,'Pair',P.w,P.bg);
+  if(p.kb)h+=box(0,860,800,420,`background:${P.dk}`,box(0,0,800,420,font(36,0,P.dim),'keyboard','c'));
+  else h+=box(0,860,800,420,`background:${P.dk}`,
+    box(40,40,340,340,`background:#fff;border-radius:${u(20)};`+font(40,1,'#000'),'QR','c')+
+    box(420,40,340,340,font(36),esc(p.qr),'w f'));
+  return h;
+}
+function boot(s){
+  return banner('')+box(80,500,640,60,font(48,0,P.w,'text-align:center'),'Starting Up','t')+
+    box(352,600,96,96,`border:${u(10)} solid ${P.dk};border-top-color:#fff;border-radius:50%`)+
+    box(80,736,640,120,font(36,0,P.dim,'text-align:center'),esc(s.boot),'w');
+}
+const PAGES={list:'the list',item:'an item',keypad:'the keypad',settings:'Settings',pair:'pairing',boot:'starting up'};
+function ago(n){if(n<0)return 'not yet';if(n<90)return n+' s ago';if(n<5400)return Math.round(n/60)+' min ago';return Math.round(n/3600)+' h ago';}
+function draw(s){
+  let h=({list,item,keypad,settings,pair,boot}[s.page]||boot)(s);
+  if(s.toast)h+=btn(24,1280-16-104,752,104,s.toast.t,s.toast.bg,s.toast.ink,36,20);
+  if(!s.awake)h+=box(0,0,800,1280,'','','dark')+box(0,0,800,1280,'','asleep','z');
+  document.getElementById('scr').innerHTML=h;
+  const st=document.getElementById('st');
+  st.innerHTML=`<dt>Screen</dt><dd>${s.awake?'Awake'+(s.bright<100?' \u00b7 '+s.bright+'%':''):'Asleep'}</dd>`+
+    `<dt>Showing</dt><dd>${PAGES[s.page]||s.page}</dd>`+
+    `<dt>Server</dt><dd>${esc(s.server||'not paired')}</dd>`+
+    `<dt>Items</dt><dd>${s.items}</dd>`+
+    `<dt>Last sync</dt><dd>${s.busy?'reading now':ago(s.sync_age)}</dd>`+
+    `<dt>Last result</dt><dd>${s.ok?'OK':esc(s.result||'nothing yet')}</dd>`;
+}
+async function tick(){
+  try{const r=await fetch('/state',{cache:'no-store'});
+    if(r.status==401){location.reload();return;}
+    if(r.status==200)draw(await r.json());
+  }catch(e){}
+  setTimeout(tick,2000);
+}
+tick();
+)JS";
+
 inline std::string page(const std::string &body, bool refresh = false) {
   std::string out;
   out.reserve(body.size() + 3072);
@@ -394,6 +560,7 @@ inline std::string page(const std::string &body, bool refresh = false) {
   if (refresh) out += "<meta http-equiv=refresh content=2>";
   out += "<title>Basil Bulk</title><link rel=icon href='/logo.png'><style>";
   out += STYLE;
+  out += SCREEN_CSS;
   // Basil, the leaf, then Bulk, as in the README's header. alt is empty on
   // purpose: the words are right beside it.
   out += "</style></head><body><main><h1 aria-label='Basil Bulk'><span>Basil</span>"
@@ -424,7 +591,8 @@ class Handler : public AsyncWebHandler {
   bool canHandle(AsyncWebServerRequest *request) const override {
     std::array<char, AsyncWebServerRequest::URL_BUF_SIZE> buf;
     std::string url = request->url_to(buf).str();
-    return url == "/" || url == "/login" || url == "/pair" || url == "/logout" || url == "/logo.png";
+    return url == "/" || url == "/login" || url == "/pair" || url == "/logout" || url == "/logo.png" ||
+           url == "/state";
   }
 
   void handleRequest(AsyncWebServerRequest *request) override {
@@ -450,6 +618,7 @@ class Handler : public AsyncWebHandler {
       if (request->hasArg("setup")) return this->setup_(request, request->arg("setup"));
       return this->show_(request, sid, "", false);
     }
+    if (url == "/state" && !post) return this->screen_(request, sid);
     if (url == "/login" && post) return this->login_(request);
     if (url == "/pair" && post) return this->pair_(request, sid);
     if (url == "/logout" && post) {
@@ -615,6 +784,14 @@ class Handler : public AsyncWebHandler {
     // What pairing last said, as Capture shows an action's outcome.
     if (!status.empty()) body += card_note(status, bad);
 
+    // Capture's Screen card: the status beside a redrawn copy of the screen,
+    // which goes underneath on a phone. Filled in by SCREEN_JS from /state.
+    body += "<div class='card scan'><h2>Screen</h2><dl id=st><dt>Screen</dt><dd>Reading...</dd></dl>"
+            "<div class=scr id=scr></div></div>";
+    body += "<script>";
+    body += SCREEN_JS;
+    body += "</script>";
+
     // Capture's pairing_card(), without the folding.
     body += "<div class=card><h2>Basil Server</h2>";
     if (mode == PAIRED) {
@@ -651,6 +828,32 @@ class Handler : public AsyncWebHandler {
             "</dd></dl><form method=post action='/logout' class=row style='margin-top:.75rem'>"
             "<button class=secondary>Sign out</button></form></div>";
     send_page_(request, body, busy);
+  }
+
+  /// The screen as JSON, signed in only. The first ask after a quiet spell
+  /// answers 204: the loop builds one within a second, and the next poll gets
+  /// it.
+  void screen_(AsyncWebServerRequest *request, const std::string &sid) {
+    std::string json;
+    {
+      State &s = state();
+      std::lock_guard<std::mutex> g(s.lock);
+      if (find_(s, sid) == nullptr) {
+        request->send(401, "text/plain", "Sign in");
+        return;
+      }
+      uint32_t now = esphome::millis();
+      bool fresh = s.screen_polled_ms != 0 && now - s.screen_polled_ms < 15000;
+      s.screen_polled_ms = now;
+      if (fresh) json = s.screen;
+    }
+    if (json.empty()) {
+      request->send(204);
+      return;
+    }
+    auto *res = request->beginResponse(200, "application/json", json);
+    res->addHeader("Cache-Control", "no-store");
+    request->send(res);
   }
 
   void login_(AsyncWebServerRequest *request) {

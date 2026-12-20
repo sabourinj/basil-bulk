@@ -1800,6 +1800,96 @@ interval:
           lv_textarea_set_text(id(ta_code), code.c_str());
           id(pair_run).execute();
 
+  # The screen as the phone page redraws it (basil_web.h, /state): what every
+  # label on the glass says right now, read back from the widgets, so the copy
+  # makes the firmware's own decisions rather than repeating them. Built here,
+  # on ESPHome's loop, because LVGL and the globals live here; the page's
+  # server only hands out the last one. Only while somebody has the page open.
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (!basil_web::screen_wanted()) return;
+          auto text = [](lv_obj_t *o) -> const char * { return lv_label_get_text(o); };
+          auto hidden = [](lv_obj_t *o) { return lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN); };
+          auto ink = [](lv_obj_t *o, lv_part_t part) {
+            char buf[8];
+            snprintf(buf, sizeof(buf), "#%06x",
+                     (unsigned) (lv_color_to_u32(lv_obj_get_style_text_color(o, part)) & 0xFFFFFF));
+            return std::string(buf);
+          };
+          auto fill = [](lv_obj_t *o) {
+            char buf[8];
+            snprintf(buf, sizeof(buf), "#%06x",
+                     (unsigned) (lv_color_to_u32(lv_obj_get_style_bg_color(o, LV_PART_MAIN)) & 0xFFFFFF));
+            return std::string(buf);
+          };
+          BASIL_JSON_DOC(doc, 12288);
+          doc["awake"] = id(backlight).current_values.is_on();
+          doc["bright"] = (int) roundf(id(backlight).current_values.get_brightness() * 100.0f);
+          doc["page"] = id(main_page)->is_showing()     ? "list"
+                        : id(item_page)->is_showing()   ? "item"
+                        : id(keypad_page)->is_showing() ? "keypad"
+                        : id(settings_page)->is_showing() ? "settings"
+                        : id(pair_page)->is_showing()   ? "pair"
+                                                        : "boot";
+          doc["paired"] = id(on_basil);
+          doc["server"] = id(on_basil) ? id(paired_server).state : id(api_root);
+          doc["items"] = id(item_count);
+          doc["sync_age"] = id(last_sync_ms) == 0 ? (int32_t) -1
+                            : (int32_t) ((millis() - id(last_sync_ms)) / 1000);
+          doc["ok"] = id(grocy_ok);
+          doc["result"] = id(grocy_ok) ? std::string() : id(empty_msg);
+          doc["busy"] = id(busy);
+          doc["wifi"] = id(wifi_rssi).has_state() ? basil_bulk::wifi_bars(id(wifi_rssi).state) : -1;
+          doc["batt"] = std::isnan(id(batt_pct).state) ? -1 : (int) id(batt_pct).state;
+          doc["charging"] = id(batt_charging).state;
+          doc["msg"] = text(id(lbl_msg));
+          doc["msg_ink"] = ink(id(lbl_msg), LV_PART_MAIN);
+          doc["sync"] = hidden(id(sync_bar)) ? -1 : (int) lv_bar_get_value(id(sync_bar));
+          doc["spinner"] = !hidden(id(sync_spinner));
+          doc["scroll"] = (int) lv_obj_get_scroll_y(id(list_box));
+          JsonArray rows = doc["rows"].to<JsonArray>();
+          for (int i = 0; i < id(item_count) && i < ${list_rows}; i++) {
+            JsonObject r = rows.add<JsonObject>();
+            r["n"] = id(item_name)[i];
+            r["c"] = basil_bulk::fmt_amount(id(item_amount)[i]);
+            r["u"] = id(item_unit)[i];
+            r["low"] = id(item_min)[i] > 0 && !std::isnan(id(item_amount)[i]) &&
+                       id(item_amount)[i] <= id(item_min)[i];
+          }
+          JsonObject item = doc["item"].to<JsonObject>();
+          item["n"] = text(id(lbl_item_name));
+          item["c"] = text(id(lbl_item_count));
+          item["u"] = text(id(lbl_item_unit));
+          JsonObject kp = doc["keypad"].to<JsonObject>();
+          kp["t"] = text(id(lbl_keypad_title));
+          kp["e"] = text(id(lbl_keypad_entry));
+          kp["h"] = text(id(lbl_keypad_hint));
+          kp["ok"] = text(id(lbl_keypad_done));
+          JsonObject st = doc["settings"].to<JsonObject>();
+          st["refresh"] = text(id(lbl_refresh_value));
+          st["sleep"] = text(id(lbl_sleep_value));
+          st["server"] = text(id(lbl_server_info));
+          st["unpair"] = hidden(id(btn_unpair)) ? "" : text(id(lbl_unpair));
+          JsonObject pr = doc["pair"].to<JsonObject>();
+          pr["help"] = text(id(lbl_pair_help));
+          pr["server"] = lv_textarea_get_text(id(ta_server));
+          pr["code"] = lv_textarea_get_text(id(ta_code));
+          pr["msg"] = text(id(lbl_pair_msg));
+          pr["msg_ink"] = ink(id(lbl_pair_msg), LV_PART_MAIN);
+          pr["kb"] = !hidden(id(kb_pair)->obj);
+          pr["qr"] = text(id(lbl_pair_qr));
+          doc["boot"] = text(id(lbl_boot));
+          if (!hidden(id(toast_box))) {
+            JsonObject t = doc["toast"].to<JsonObject>();
+            t["t"] = text(id(lbl_toast));
+            t["bg"] = fill(id(toast_box));
+            t["ink"] = ink(id(lbl_toast), LV_PART_MAIN);
+          }
+          std::string out;
+          serializeJson(doc, out);
+          basil_web::set_screen(out);
+
   - interval: 15s
     then:
       - script.execute: paint_status

@@ -226,6 +226,14 @@ the way Basil Capture's web admin does:
   panel can't reach lets nobody in: unpair on the panel, and the QR code works
   again.
 
+**Signed in, the page shows the screen**, as Capture's shows its display: the
+server, whether the screen is awake, which page is up, the item count, the
+last sync and its result, beside a copy of the glass redrawn from what each
+label on it says (the list with its counts, low dots, status line and toast,
+an open item, the keypad, Settings or pairing, dimmed while it sleeps). The
+page asks `/state` for it every two seconds, and the panel only builds that
+while someone is looking. It is read-only: taps on the copy do nothing.
+
 The page wears Basil Capture's web admin's template: the same header (Basil,
 the leaf, *Bulk*), cards, sign-in card and credit line. There is no password
 of the panel's own to set or keep. The page is not
