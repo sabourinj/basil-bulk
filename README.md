@@ -9,6 +9,10 @@
 
 Part of [Basil](https://github.com/sabourinj/Basil): [Android](https://github.com/sabourinj/basil-android) · [Web](https://github.com/sabourinj/basil-web) · [Server](https://github.com/sabourinj/basil-server) · [Capture](https://github.com/sabourinj/basil-capture) · **Bulk**
 
+**Anyone in the house keeps the count right, with nothing to learn**: no app, no
+sign-in, no menus. The only rule is *grab one, tap Take*. The **−** on its row
+does it in one tap.
+
 A touch panel for the household things that come in a case and get used one at
 a time. You buy 48 AA batteries at Costco, you scan the case once, and from
 then on **this screen is where "how many are left?" is answered and
@@ -131,7 +135,7 @@ one off a count. The next tap works as usual.
 **The banner** is the brand on the left, set as the Basil app, Basil Web and
 Basil Capture's display set it: the *Basil* wordmark in bold Roboto with the
 leaf after it, on the same plum palette (`#5D3A50` body, `#422939` banner).
-On the right, on the right, four signal bars
+On the right, four signal bars
 and a battery, read from the panel's own hardware: the charge-detect pin, and
 GPIO18 through the board's 2:1 divider mapped to a percentage by Seeed's
 discharge curve. The battery fills amber under 20%, red under 10%, and green
