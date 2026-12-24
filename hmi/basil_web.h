@@ -605,7 +605,7 @@ function boot(s){
     box(352,600,96,96,`border:${u(10)} solid ${P.dk};border-top-color:#fff;border-radius:50%`)+
     box(80,736,640,120,font(36,0,P.dim,'text-align:center'),esc(s.boot),'w');
 }
-const PAGES={list:'the list',item:'an item',keypad:'the keypad',settings:'Settings',pair:'pairing',boot:'starting up'};
+const PAGES={list:'List',item:'Item',keypad:'Keypad',settings:'Settings',pair:'Pairing',boot:'Starting up'};
 function ago(n){if(n<0)return 'not yet';if(n<90)return n+' s ago';if(n<5400)return Math.round(n/60)+' min ago';return Math.round(n/3600)+' h ago';}
 // The overall health line, as Basil Server's renderHealth(): red before amber
 // before green, and the reasons under it.
@@ -631,9 +631,8 @@ function draw(s){
   document.getElementById('scr').innerHTML=h;
   document.getElementById('hl').innerHTML=health(s);
   const st=document.getElementById('st');
-  st.innerHTML=`<dt>Screen</dt><dd>${s.awake?'Awake'+(s.bright<100?' \u00b7 '+s.bright+'%':''):'Asleep'}</dd>`+
-    `<dt>Showing</dt><dd>${PAGES[s.page]||s.page}</dd>`+
-    `<dt>Server</dt><dd>${esc(s.server||'not paired')}</dd>`+
+  st.innerHTML=`<dt>Mode</dt><dd>${PAGES[s.page]||s.page}</dd>`+
+    `<dt>Screen</dt><dd>${s.awake?'Awake'+(s.bright<100?' \u00b7 '+s.bright+'%':''):'Asleep'}</dd>`+
     `<dt>Items</dt><dd>${s.items}</dd>`+
     `<dt>Last sync</dt><dd>${s.busy?'reading now':ago(s.sync_age)}</dd>`+
     `<dt>Last result</dt><dd>${s.ok?'OK':esc(s.result||'nothing yet')}</dd>`;
@@ -894,7 +893,7 @@ class Handler : public AsyncWebHandler {
     // Capture's Status card: the status beside a redrawn copy of the screen,
     // which goes underneath on a phone. Filled in by SCREEN_JS from /state.
     // The one card that doesn't fold.
-    body += "<div class='card scan'><h2>" + hi("status") + "Status</h2><div><div id=hl></div><dl id=st><dt>Screen</dt><dd>Reading..."
+    body += "<div class='card scan'><h2>" + hi("status") + "Status</h2><div><div id=hl></div><dl id=st><dt>Mode</dt><dd>Reading..."
             "</dd></dl></div>"
             "<div class=scr id=scr></div></div>";
     body += "<script>";
