@@ -608,7 +608,7 @@ function health(s){
 function draw(s){
   let h=({list,item,keypad,settings,pair,boot}[s.page]||boot)(s);
   if(s.toast)h+=btn(24,1280-16-104,752,104,s.toast.t,s.toast.bg,s.toast.ink,36,20);
-  if(!s.awake)h+=box(0,0,800,1280,'','','dark')+box(0,0,800,1280,'','asleep','z');
+  if(!s.awake)h+=box(0,0,800,1280,'','','dark')+box(0,0,800,1280,'','Asleep','z');
   document.getElementById('scr').innerHTML=h;
   document.getElementById('hl').innerHTML=health(s);
   const st=document.getElementById('st');
