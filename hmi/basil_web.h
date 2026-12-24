@@ -396,6 +396,9 @@ static const char *const STYLE =
     "main{max-width:40rem;margin:0 auto}"
     "h2{font-size:.95rem;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:#D3D3D3;"
     "margin:0 0 .75rem}"
+    // A title's icon, as on Basil Server's admin page
+    "h2:has(>.hi){display:flex;align-items:center;gap:.5em}"
+    "h2>.hi{width:1.3em;height:1.3em;flex:none;fill:#A5D6A7}"
     // Basil, the leaf, then what this part of Basil is, lighter. The leaf is
     // 32px tall and the wordmark's capitals stand a little shorter.
     "h1{margin:0 0 1rem;display:flex;align-items:center;gap:.25em;"
@@ -449,11 +452,27 @@ static const char *const FOLD_JS =
     "d.addEventListener('toggle',function(){s[d.dataset.fold]=d.open;"
     "try{localStorage.setItem(K,JSON.stringify(s))}catch(e){}})})})()</script>";
 
+// The cards' title icons, as on Basil Server's admin page and Capture's: drawn
+// once and used by each <h2> (hi()). Status and Account are the server's own;
+// the server one (pairing) is Material's link, as on Capture.
+static const char *const SPRITE =
+    "<svg width=0 height=0 style='position:absolute' aria-hidden=true>"
+    "<symbol id=i-status viewBox='0 0 24 24'><path d='M20 13H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1zM7 19c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM20 3H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zM7 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z'/></symbol>"
+    "<symbol id=i-server viewBox='0 0 24 24'><path d='M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z'/></symbol>"
+    "<symbol id=i-account viewBox='0 0 24 24'><path d='M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z'/></symbol>"
+    "</svg>";
+
+/// A card title's icon from SPRITE: status, server or account.
+inline std::string hi(const char *name) {
+  return std::string("<svg class=hi aria-hidden=true><use href='#i-") + name + "'/></svg>";
+}
+
 /// A card that folds to its heading, as Capture's fold(): `key` is what the
-/// browser remembers it by, `open` how it starts before anything is.
+/// browser remembers it by, and its icon's name in SPRITE; `open` how it
+/// starts before anything is.
 inline std::string fold(const char *key, const char *title, const std::string &summary, const std::string &body,
                         bool open = false) {
-  return std::string("<details class='card fold' data-fold=") + key + (open ? " open" : "") + "><summary><h2>" +
+  return std::string("<details class='card fold' data-fold=") + key + (open ? " open" : "") + "><summary><h2>" + hi(key) +
          title + "</h2><span class=sum>" + summary + "</span></summary>" + body + "</details>";
 }
 
@@ -640,7 +659,9 @@ inline std::string page(const std::string &body, bool refresh = false) {
   out += SCREEN_CSS;
   // Basil, the leaf, then Bulk, as in the README's header. alt is empty on
   // purpose: the words are right beside it.
-  out += "</style></head><body><main><h1 aria-label='Basil Bulk'><span>Basil</span>"
+  out += "</style></head><body>";
+  out += SPRITE;
+  out += "<main><h1 aria-label='Basil Bulk'><span>Basil</span>"
          "<img src='/logo.png' class=logo alt=''><span class=module>Bulk</span></h1>";
   out += body;
   out += "</main>";
@@ -846,13 +867,13 @@ class Handler : public AsyncWebHandler {
     }
     std::string body = card_note(note, note_bad);
     if (mode == GROCY) {
-      body += "<div class=card><h2>Grocy</h2><p style='margin:0'>This panel runs from a Grocy server set in "
+      body += "<div class=card><h2>" + hi("server") + "Grocy</h2><p style='margin:0'>This panel runs from a Grocy server set in "
               "its firmware, so there is nothing to pair.</p></div>";
       return send_page_(request, body);
     }
     if (!in) {
       if (mode == UNPAIRED) {
-        body += "<div class=card><h2>Basil Server</h2><p style='margin:0'>This panel isn't paired yet. Scan "
+        body += "<div class=card><h2>" + hi("server") + "Basil Server</h2><p style='margin:0'>This panel isn't paired yet. Scan "
                 "the QR code on its pairing screen to pair it from here.</p></div>";
         return send_page_(request, body, false, 401);
       }
@@ -873,7 +894,7 @@ class Handler : public AsyncWebHandler {
     // Capture's Status card: the status beside a redrawn copy of the screen,
     // which goes underneath on a phone. Filled in by SCREEN_JS from /state.
     // The one card that doesn't fold.
-    body += "<div class='card scan'><h2>Status</h2><div><div id=hl></div><dl id=st><dt>Screen</dt><dd>Reading..."
+    body += "<div class='card scan'><h2>" + hi("status") + "Status</h2><div><div id=hl></div><dl id=st><dt>Screen</dt><dd>Reading..."
             "</dd></dl></div>"
             "<div class=scr id=scr></div></div>";
     body += "<script>";
