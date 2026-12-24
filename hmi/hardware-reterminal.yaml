@@ -311,7 +311,6 @@ logger:
 # Wi-Fi comes from the onboard ESP32-C6 over SDIO.
 esp32_hosted:
   variant: ESP32C6
-  active_high: true
   clk_pin: GPIO11
   cmd_pin: GPIO6
   d0_pin: GPIO7
