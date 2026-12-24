@@ -379,6 +379,12 @@ filtering has to happen on this end. That gives two phases:
    action): `GET /stock/products/{id}` per kept item. Small, bounded, and the
    one that runs after an action asks only about the product that changed.
 
+Paired with Basil Server 0.8.29 or newer, neither: `GET /api/basil/bulk` gives
+the products marked Bulk with their counts in one answer of a few KB, so the
+sync, every refresh and every tap read that instead, and a product you mark
+Bulk shows up on the next refresh, no Resync needed. An older server answers
+404 and the panel reads it in the two phases above.
+
 Both are chains: each request's `on_response` starts the next step, rather than
 the actions that follow it. That holds whether or not ESPHome's HTTP action
 blocks its automation until the response lands, and the scripts that issue one

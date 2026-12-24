@@ -77,6 +77,11 @@
 #      each, bounded by ${max_items}, and the one that runs after an action
 #      asks only about the product that changed.
 #
+# Paired with a Basil Server that has it, neither: GET /api/basil/bulk answers
+# both at once (the products marked Bulk, with their counts, a few KB), for the
+# sync, every refresh and after every action. A server too old to have it
+# answers 404, and the panel reads it the two-phase way above.
+#
 # First flash over USB-C; afterwards OTA.
 # =============================================================================
 
@@ -402,7 +407,7 @@ globals:
     restore_value: no
 
   # Which half of a sync is running: 0 nothing, 1 the product scan, 2 the
-  # per-item counts. It used to be inferred from amt_end and item_count, and
+  # per-item counts, 3 Basil Server's bulk list (both at once, fetch_bulk). It used to be inferred from amt_end and item_count, and
   # the inference was wrong in exactly the case that matters: on a resync,
   # amt_end still held the last refresh's end, so the moment the scan found
   # its first product the footer started reporting "Reading counts 5 of 2".
@@ -574,6 +579,13 @@ globals:
     type: bool
     restore_value: no
     initial_value: "false"
+  # Whether the paired Basil Server has GET /api/basil/bulk, which reads both
+  # phases in one request: -1 not asked yet, 1 it has, 0 it answered 404 (too
+  # old), so the panel reads it the Grocy way. Asked again on each connection.
+  - id: bulk_api
+    type: int
+    restore_value: no
+    initial_value: "-1"
   # Which server the screen names in "Can't reach ...".
   - id: server_word
     type: std::string
@@ -738,6 +750,7 @@ script:
           else
             basil_web::set_state(basil_web::UNPAIRED, "");
           basil_web::set_device_name(id(on_basil) ? id(paired_name).state : std::string());
+          id(bulk_api) = id(on_basil) ? -1 : 0;
       - script.execute: paint_server_info
 
   # The pairing screen, its address filled in from what was last paired with
@@ -1036,7 +1049,95 @@ script:
           // the same bug the page index used to be.
           lv_obj_scroll_to_y(id(list_box), 0, LV_ANIM_OFF);
       - script.execute: render_list
-      - script.execute: fetch_products
+      - if:
+          condition:
+            lambda: 'return id(on_basil) && id(bulk_api) != 0;'
+          then:
+            - lambda: 'id(sync_phase) = 3;'
+            - script.execute: fetch_bulk
+          else:
+            - script.execute: fetch_products
+
+  # Basil Server's way: GET /api/basil/bulk, the products marked Bulk with
+  # their counts, both phases in one answer of a few KB. Called by full_sync
+  # (the list from nothing) and, once the server is known to have it, by
+  # refresh_amounts and refresh_one in place of the per-item reads - so a
+  # product ticked a minute ago shows up on the next refresh, not in
+  # ${resync_hours} h. A server too old to have it answers 404; that can only
+  # happen on full_sync's first ask, which then carries on the Grocy way.
+  - id: fetch_bulk
+    mode: queued
+    then:
+      - http_request.get:
+          url: !lambda 'return id(api_root) + "/basil/bulk";'
+          request_headers:
+            GROCY-API-KEY: !lambda 'return id(api_key).c_str();'
+            Accept: application/json
+          capture_response: true
+          max_response_buffer_size: ${product_buffer}
+          on_response:
+            then:
+              - lambda: |-
+                  if (response->status_code == 404 && id(bulk_api) != 1) {
+                    ESP_LOGI("bulk", "No /api/basil/bulk on this server - reading it the Grocy way");
+                    id(bulk_api) = 0;
+                    id(sync_phase) = 1;
+                    id(fetch_products).execute();
+                    return;
+                  }
+                  if (response->status_code != 200) {
+                    ESP_LOGE("bulk", "Bulk list: HTTP %d", response->status_code);
+                    id(grocy_ok) = false;
+                    id(busy) = false;
+                    id(sync_phase) = 0;
+                    id(empty_msg) = response->status_code == 401 || response->status_code == 403
+                        ? id(server_word) + " rejected this panel's key"
+                        : id(server_word) + " error " + std::to_string(response->status_code);
+                    id(render_list).execute();
+                    return;
+                  }
+
+                  // The rows may have moved: keep the item page and any tap
+                  // still in flight on the same product, not the same slot.
+                  int n = id(item_count);
+                  int sel_id = id(sel_idx) >= 0 && id(sel_idx) < n ? id(item_id)[id(sel_idx)] : 0;
+                  int act_id = id(act_idx) >= 0 && id(act_idx) < n ? id(item_id)[id(act_idx)] : 0;
+                  bool truncated = false;
+                  int count = basil_bulk::parse_bulk_items(
+                      body, ${max_items}, ${product_buffer}, id(item_id), id(item_name),
+                      id(item_amount), id(item_unit), id(item_min), &truncated);
+                  id(busy) = false;
+                  id(sync_phase) = 0;
+                  if (count < 0) {
+                    ESP_LOGE("bulk", "Bulk list would not parse (%u bytes)", (unsigned) body.size());
+                    id(grocy_ok) = false;
+                    id(empty_msg) = id(server_word) + "'s bulk list wouldn't parse";
+                    id(render_list).execute();
+                    return;
+                  }
+
+                  id(bulk_api) = 1;
+                  id(grocy_ok) = true;
+                  id(item_count) = count;
+                  id(scan_truncated) = truncated;
+                  id(sel_idx) = basil_bulk::index_of(id(item_id), count, sel_id);
+                  id(act_idx) = basil_bulk::index_of(id(item_id), count, act_id);
+                  id(last_sync_ms) = millis();
+                  id(last_refresh_ms) = id(last_sync_ms);
+                  if (truncated)
+                    ESP_LOGW("bulk", "More than ${max_items} bulk products - the rest are not shown");
+                  ESP_LOGI("bulk", "Bulk list: %d items", count);
+                  id(render_list).execute();
+                  id(paint_item).execute();
+          on_error:
+            then:
+              - lambda: |-
+                  ESP_LOGE("bulk", "Bulk list: no answer from %s", id(server_word).c_str());
+                  id(grocy_ok) = false;
+                  id(busy) = false;
+                  id(sync_phase) = 0;
+                  id(empty_msg) = "Can't reach " + id(server_word);
+                  id(render_list).execute();
 
   # One page of products. Re-executes itself for the next page until Grocy
   # returns a short page (the end of the list) or we run out of slots.
@@ -1128,21 +1229,34 @@ script:
     then:
       - lambda: |-
           id(busy) = true;
-          id(sync_phase) = 2;
+          id(sync_phase) = id(on_basil) && id(bulk_api) == 1 ? 3 : 2;
           id(amt_idx) = 0;
           id(amt_end) = id(item_count) - 1;
       # Before the first request, not after it: the spinner is the answer to
       # the tap on the refresh button.
       - script.execute: paint_msg
-      - script.execute: fetch_amount
+      - if:
+          condition:
+            lambda: 'return id(sync_phase) == 3;'
+          then:
+            - script.execute: fetch_bulk
+          else:
+            - script.execute: fetch_amount
 
   - id: refresh_one
     mode: restart
     then:
-      - lambda: |-
-          id(amt_idx) = id(act_idx);
-          id(amt_end) = id(act_idx);
-      - script.execute: fetch_amount
+      - if:
+          condition:
+            lambda: 'return id(on_basil) && id(bulk_api) == 1;'
+          then:
+            # The whole list is one small request, so after a tap read it all.
+            - script.execute: fetch_bulk
+          else:
+            - lambda: |-
+                id(amt_idx) = id(act_idx);
+                id(amt_end) = id(act_idx);
+            - script.execute: fetch_amount
 
   - id: fetch_amount
     mode: queued
@@ -1488,6 +1602,8 @@ script:
             snprintf(work, sizeof(work), "Reading counts %d of %d",
                      id(amt_idx) + 1, id(item_count));
             msg = work;
+          } else if (id(busy) && id(sync_phase) == 3) {
+            msg = "Reading " + id(server_word) + "...";
           } else if (id(busy)) {
             snprintf(work, sizeof(work), "Reading %s... %d products",
                      id(server_word).c_str(), id(scan_offset));

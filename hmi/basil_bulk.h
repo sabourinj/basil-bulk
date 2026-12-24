@@ -200,6 +200,56 @@ inline bool parse_stock_detail(const std::string &body, float *amount,
   return true;
 }
 
+/// Read GET /api/basil/bulk - Basil Server's answer to both phases at once:
+/// {"items": [{"id", "name", "amount", "min_stock_amount", "unit",
+/// "unit_plural"}]}, the active products marked Bulk, by name, with their
+/// stock. One request of a few KB instead of paging through every product and
+/// then asking about each bulk one.
+///
+/// Fills the caller's arrays from the top and returns how many items it wrote,
+/// or -1 if the body would not parse (nothing is written then, so the list on
+/// screen stays as it was). `truncated` is set when the server marks more
+/// products Bulk than `max_items` slots, and cleared when it doesn't.
+inline int parse_bulk_items(const std::string &body, int max_items,
+                            size_t json_capacity, int *ids,
+                            std::string *names, float *amounts,
+                            std::string *units, float *mins,
+                            bool *truncated) {
+  BASIL_JSON_DOC(doc, json_capacity);
+  if (deserializeJson(doc, body)) return -1;
+  JsonArrayConst arr = doc["items"].as<JsonArrayConst>();
+  if (arr.isNull()) return -1;
+
+  int count = 0;
+  *truncated = false;
+  for (JsonObjectConst p : arr) {
+    int pid = (int) jnum(p["id"], 0);
+    std::string pname = jstr(p["name"]);
+    if (pid <= 0 || pname.empty()) continue;  // not a row we could act on
+    if (count >= max_items) {
+      *truncated = true;
+      break;
+    }
+    float amount = jnum(p["amount"], 0.0f);
+    ids[count] = pid;
+    names[count] = pname;
+    amounts[count] = amount;
+    units[count] = unit_for(amount, jstr(p["unit"]), jstr(p["unit_plural"]));
+    mins[count] = jnum(p["min_stock_amount"], 0.0f);
+    count++;
+  }
+  return count;
+}
+
+/// Where the item with `id` sits in `ids` now, or -1 when it is gone. A
+/// re-read list can gain or lose a row above the one the item page shows.
+inline int index_of(const int *ids, int count, int id) {
+  if (id <= 0) return -1;
+  for (int i = 0; i < count; i++)
+    if (ids[i] == id) return i;
+  return -1;
+}
+
 /// Battery percentage from the pack voltage, in volts.
 ///
 /// The table is Seeed's own discharge curve for this unit's 2500 mAh cell,
